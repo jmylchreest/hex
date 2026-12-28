@@ -49,15 +49,6 @@ pub(super) fn card(
             move |ui, _| confirm(ui, clip.clone()),
         ))
     };
-    controls = controls.child(ld::quiet_action(
-        p,
-        "reject-sample",
-        p.k.glyph.close,
-        None,
-        tr("Delete fingerprint…"),
-        None,
-        move |ui, _| ui.meetings.voices.deleting = Some((i, rev)),
-    ));
     let key = Menu::VoiceSample(i, rev);
     let open = ui.open == Some(key);
     let trigger = ld::quiet_action(
@@ -112,6 +103,20 @@ pub(super) fn card(
             }),
         );
     controls = controls.child(menu.trigger(trigger).build(p.k, layer));
+    if active && let Some(field) = &ui.meetings.voices.field {
+        controls = col()
+            .key("playback-header")
+            .child(
+                rune::el()
+                    .key("playback-scope")
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .a11y_hidden()
+                    .pixels_fit(&field.pixels(p), rune::SurfaceFit::Fill),
+            )
+            .child(controls);
+    }
     let mut block = crate::rune_ui::controls::card_surface(p, &format!("block-{i}"))
         .px(12.)
         .py(8.)
@@ -149,7 +154,12 @@ pub(super) fn card(
                         tr("Delete fingerprint"),
                         move |ui| {
                             ui.meetings.voices.deleting = None;
-                            library::change(Edit::Delete(i), rev);
+                            let wake = ui.modes.waker.clone();
+                            library::delete_sample(i, rev, move || {
+                                if let Some(w) = &wake {
+                                    w()
+                                }
+                            });
                         },
                     )),
             );

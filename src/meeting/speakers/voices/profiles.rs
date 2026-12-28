@@ -97,6 +97,7 @@ impl Confirmation {
 enum Action {
     Profile(Edit),
     Confirm(Confirmation),
+    Delete(Confirmation, bool),
 }
 type Request = (Action, Box<dyn Fn() + Send>);
 static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
@@ -117,6 +118,17 @@ pub fn pending_indices(book: &Book) -> BTreeSet<usize> {
 pub fn confirm(clip: Confirmation, wake: impl Fn() + Send + 'static) {
     if CONFIRMING.lock().unwrap().insert(clip.clone()) {
         enqueue(Action::Confirm(clip), Box::new(wake));
+    }
+}
+pub fn delete_sample(i: usize, rev: u64, wake: impl Fn() + Send + 'static) {
+    if let Some(book) = snapshot()
+        && revision() == (true, rev)
+        && let Some(s) = book.samples.get(i)
+    {
+        enqueue(
+            Action::Delete(Confirmation::new(s), s.confirmed),
+            Box::new(wake),
+        );
     }
 }
 pub fn save_profile(edit: Edit, wake: impl Fn() + Send + 'static) {
@@ -178,6 +190,17 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
             Action::Profile(Edit::Colour(id, hue)) if updated.names.contains_key(id) => {
                 updated.edit(Edit::Colour(*id, *hue));
             }
+            Action::Delete(c, confirmed) => {
+                let Some(i) = updated
+                    .samples
+                    .iter()
+                    .position(|s| c.matches(s) && s.confirmed == *confirmed)
+                else {
+                    continue;
+                };
+                labels |= *confirmed && !updated.samples[i].microphone;
+                updated.edit(Edit::Delete(i));
+            }
             Action::Confirm(c) => {
                 let Some(s) = updated.samples.iter_mut().find(|s| c.matches(s)) else {
                     continue;
@@ -208,16 +231,31 @@ fn apply(batch: &[Request]) {
     let Some((mut updated, labels)) = update(&old, batch) else {
         return;
     };
-    if updated.clips
+    let deleted = updated.samples.len() != old.samples.len();
+    let feedback = batch.iter().any(|(a, _)| matches!(a, Action::Confirm(_)));
+    if deleted {
+        *PREVIEW.lock().unwrap() = None;
+        if updated.clips {
+            let affected = batch
+                .iter()
+                .filter_map(|(a, _)| match a {
+                    Action::Delete(c, _) => Some(c.voice),
+                    _ => None,
+                })
+                .collect();
+            updated.refresh_clips((!feedback).then_some(&affected));
+        }
+    } else if updated.clips
+        && feedback
         && updated
             .samples
             .iter()
             .zip(&old.samples)
             .any(|(a, b)| a.voice != b.voice)
     {
-        updated.refresh_clips();
+        updated.refresh_clips(None);
     }
-    if batch.iter().any(|(a, _)| matches!(a, Action::Confirm(_))) {
+    if deleted || feedback {
         updated.assess();
     }
     let updated = Arc::new(updated);
@@ -286,4 +324,21 @@ fn rapid_confirmations_follow_the_clip_and_precede_reconsideration() {
     assert_eq!(updated.samples[1].voice, 1);
     book.samples.remove(1);
     assert!(update(&book, &batch[..1]).is_none());
+}
+
+#[test]
+fn queued_deletion_follows_the_sample_and_removes_empty_profiles() {
+    let mut b = review_fixture();
+    let first = Confirmation::new(&b.samples[0]);
+    let second = Confirmation::new(&b.samples[1]);
+    let batch: Vec<Request> = vec![
+        (Action::Delete(first, false), Box::new(|| {})),
+        (Action::Delete(second, false), Box::new(|| {})),
+    ];
+    let (empty, labels) = update(&b, &batch).unwrap();
+    assert!(!labels && empty.samples.is_empty() && empty.names.is_empty());
+    b.samples[0].confirmed = true;
+    let (kept, _) = update(&b, &batch).unwrap();
+    assert_eq!(kept.samples.len(), 1);
+    assert!(kept.samples[0].confirmed);
 }

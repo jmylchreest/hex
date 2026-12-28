@@ -21,7 +21,9 @@ mod confirmed;
 mod discovery;
 mod profiles;
 mod quality;
-pub use profiles::{Confirmation, confirm, pending_indices, save_failed, save_profile, saving};
+pub use profiles::{
+    Confirmation, confirm, delete_sample, pending_indices, save_failed, save_profile, saving,
+};
 pub use quality::Quality;
 mod store;
 pub(crate) use store::exists;
@@ -39,6 +41,8 @@ pub struct Sample {
     review_only: bool,
     pub suggestion: Option<String>,
     vector: Vec<f32>,
+    // The encrypted payload stores PCM separately. Older JSON contains arrays.
+    #[serde(default, skip_serializing)]
     clip: Vec<i16>,
     pub candidate: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -211,9 +215,12 @@ impl Book {
             }
         }
     }
-    fn refresh_clips(&mut self) {
+    fn refresh_clips(&mut self, only: Option<&BTreeSet<u64>>) {
         let mut counts = BTreeMap::new();
         for s in &mut self.samples {
+            if only.is_some_and(|ids| !ids.contains(&s.voice)) {
+                continue;
+            }
             let count = counts.entry(s.voice).or_insert(0);
             if !self.clips || *count >= 3 {
                 s.clip.zeroize();
@@ -386,7 +393,7 @@ pub fn change(edit: Edit, expected: u64) {
             let forget = matches!(edit, Edit::Forget(_));
             copy.edit(edit);
             if copy.clips {
-                copy.refresh_clips();
+                copy.refresh_clips(None);
             }
             if !forget && crate::labs::voice_recognition() && confirmed::sync(&book, &copy).is_err()
             {
@@ -441,6 +448,10 @@ fn report(stage: Progress) {
     *PROGRESS.lock().unwrap() = stage;
 }
 
+static LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn preview_level() -> f32 {
+    f32::from_bits(LEVEL.load(Ordering::Relaxed))
+}
 static PLAYBACK: Mutex<()> = Mutex::new(());
 static PREVIEW: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 static TOKEN: AtomicU64 = AtomicU64::new(0);
@@ -453,6 +464,7 @@ pub fn play(index: usize, sample: &Sample, wake: impl Fn() + Send + 'static) {
     if active.take().is_some_and(|(i, _)| i == index) {
         return;
     }
+    LEVEL.store(0, Ordering::Relaxed);
     *active = Some((index, token));
     drop(active);
     let sample = sample.clone();
@@ -486,12 +498,22 @@ fn preview(sample: &Sample, index: usize, token: u64) {
     if let Ok(mut sink) = crate::audio::open_default_output_sink() {
         sink.log_on_drop(false);
         let player = rodio::Player::connect_new(sink.mixer());
+        // Forty milliseconds per meter reading, using the playback cursor.
+        let levels: Vec<f32> = samples
+            .chunks(640)
+            .map(|chunk| (chunk.iter().map(|x| x * x).sum::<f32>() / chunk.len() as f32).sqrt())
+            .collect();
         player.append(rodio::buffer::SamplesBuffer::new(
             1.try_into().unwrap(),
             16000.try_into().unwrap(),
             samples,
         ));
         while current() && !player.empty() {
+            let pos = player.get_pos().as_millis() as usize / 40;
+            LEVEL.store(
+                levels.get(pos).copied().unwrap_or_default().to_bits(),
+                Ordering::Relaxed,
+            );
             std::thread::sleep(Duration::from_millis(16));
         }
         player.stop();

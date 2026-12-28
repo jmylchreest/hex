@@ -4813,8 +4813,7 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     let delete = menu_item(&rt, "voice-actions-1", "Delete fingerprint…");
     tap(&mut rt, &delete);
     assert!(rt.find("delete-prompt").is_some());
-    tap(&mut rt, "cancel-delete");
-    tap(&mut rt, "reject-sample");
+    assert!(rt.find("reject-sample").is_none());
     assert!(rt.find("delete-fingerprint").is_some());
     assert!(rt.find("assign").is_none());
     tap(&mut rt, "cancel-delete");

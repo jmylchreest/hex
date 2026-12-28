@@ -529,7 +529,7 @@ impl MeetingsPane {
 /// The pane's frame work: the audio file dialog's answer and the end of a
 /// copy button's "Copied". True when either changed what the pane shows.
 pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
-    voices::poll(ui) | poll_import(ui) | poll_copied(ui, now, tx)
+    voices::poll(ui, now, tx) | poll_import(ui) | poll_copied(ui, now, tx)
 }
 
 /// Ends a copy button's "Copied" on time; true when that changed what shows.

@@ -1,6 +1,7 @@
 //! Review persistent identities without modifying the original transcript.
 use super::*;
 mod clips;
+mod field;
 mod manage;
 mod quality;
 pub(super) mod speakers;
@@ -25,8 +26,9 @@ pub(super) struct Review {
     failed: bool,
     activity: (library::Progress, u64),
     playing: Option<usize>,
+    field: Option<Box<field::Field>>,
 }
-pub(super) fn poll(ui: &mut Ui) -> bool {
+pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
     if ui.meetings.view == View::Voices && !on(ui) {
         ui.meetings.view = View::Recordings;
         ui.meetings.voices = Review::default();
@@ -37,6 +39,18 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     let failed = library::failed();
     let activity = library::progress();
     let playing = library::playing();
+    let animate = if playing.is_some() && ui.meetings.view == View::Voices {
+        if state.playing != playing {
+            state.field = None;
+        }
+        let field = state
+            .field
+            .get_or_insert_with(|| Box::new(field::Field::new(now)));
+        field.tick(now, tx, library::preview_level())
+    } else {
+        state.field = None;
+        false
+    };
     let saving = (library::saving(), library::save_failed());
     let save_changed = state.save_state != saving;
     state.save_state = saving;
@@ -47,7 +61,7 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
         let changed = state.activity != activity || state.playing != playing;
         state.activity = activity;
         state.playing = playing;
-        return changed || save_changed;
+        return animate || changed || save_changed;
     }
     if !rev.0 {
         *state = Review::default();
@@ -245,34 +259,7 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
             }
         },
     );
-    let mut meter = row()
-        .key("activity")
-        .w(12.)
-        .center_y()
-        .gap(2.)
-        .a11y_hidden();
-    if playing {
-        for (i, h) in [8., 14., 10.].into_iter().enumerate() {
-            meter = meter.child(
-                rune::el()
-                    .key(format!("pulse-{i}"))
-                    .size(2., h)
-                    .radius(1.)
-                    .fill(p.accent())
-                    .looping(rune::LoopSpec::opacity(
-                        0.48 + i as f64 * 0.09,
-                        0.,
-                        1.,
-                        0.25,
-                    )),
-            );
-        }
-    }
-    row()
-        .key(format!("player-{index}"))
-        .center_y()
-        .child(button)
-        .child(meter)
+    button
 }
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
