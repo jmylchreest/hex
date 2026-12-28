@@ -8,7 +8,9 @@ diarization and call-app naming preferences unchanged.
 Enable this only for recordings you have permission to process this way.
 Opening Meetings starts indexing past recordings with available audio, newest
 first. Newly finished recordings are also processed in the background. Leave
-Meetings open to catch up after a model download. Transcripts alone cannot
+Meetings open to catch up after a model download. Under **Search voices**,
+Hex shows the current track, recording time and queue, then the number of
+samples awaiting review. Transcripts alone cannot
 supply fingerprints. By default, Hex fingerprints only system audio.
 
 ## Include microphone speech
@@ -18,9 +20,10 @@ This uses the microphone track Hex already records, including saved audio from
 meetings previously scanned for remote voices. Keep Meetings open while the
 library catches up. It does not start a recording or change audio retention.
 Any speaker near that microphone can contribute samples. Overlapping system
-speech and low-quality windows are excluded. Microphone turns stay labelled
-You in the transcript. Use Review voice or the Voices tab to hear and name
-their samples. Turning the option off stops new microphone fingerprinting.
+speech and low-quality windows are excluded. The Recordings pane shows a coloured speaker key above
+indexed transcripts. Select a name to review samples in Voices. A question
+mark marks an unconfirmed match. Microphone labels here are for review only.
+Exports keep the original microphone attribution. Turning the option off stops new microphone fingerprinting.
 Previously collected samples remain until forgotten or the library is deleted.
 
 ## Review a voice
@@ -28,9 +31,10 @@ Previously collected samples remain until forgotten or the library is deleted.
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
 2. Play an excerpt and use **Manage → Rename**, or select the name suggested from the
    original transcript. Renaming affects the whole voice.
-3. Choose Review on a sample or Review voice on a transcript turn. Compare
-   the selected segment with another example. Confirm it, assign it to another
-   voice, split it into a new voice, or ignore overlapping speech.
+3. Select **Confirm** beside a correct sample. Choose **Review** or **Change**
+   to compare it with another example, assign it to another voice, split it
+   into a new voice, or ignore overlapping speech. Playing a different clip
+   stops the previous one.
 4. Use **Manage** to merge duplicate voices only after listening to both. A merge moves all
    samples to the destination nickname. There is no one-click undo.
 5. Search Meetings for a nickname to find labelled turns.
@@ -42,10 +46,9 @@ different speakers. Only confirmed examples from this extra pass can guide
 matching in other meetings. Hex checks previously indexed microphone recordings
 once for missed speech while their audio is available.
 
-A displayed transcript turn
-can contain several windows. Review voice opens the first matching window.
-Use the voice's sample list for the others. If windows disagree on a line,
-Hex avoids automatically naming that line.
+Indexed transcripts keep each original line separate so adjacent speakers on
+one microphone can have different labels. A long line may cover several
+samples. If the samples disagree, Hex keeps the original line label.
 
 ## Storage and deletion
 

@@ -248,7 +248,14 @@ fn pane_content(
     let transcript = if meeting.entries.is_empty() && !meeting.warnings.is_empty() {
         Transcript::Unavailable(meeting.warnings.join("\n"))
     } else {
-        Transcript::loaded(turns(&meeting.entries, meeting.manifest.labels()))
+        let indexed = crate::labs::voice_recognition()
+            && crate::meeting::voices::snapshot()
+                .is_some_and(|b| b.samples.iter().any(|s| s.meeting == meeting.id));
+        Transcript::loaded(display_turns(
+            &meeting.entries,
+            meeting.manifest.labels(),
+            indexed,
+        ))
     };
     let chapters = meeting
         .chapter_views(now_ms)
@@ -344,7 +351,39 @@ fn pane_meeting_with(
 /// Speaker turns, marking silences of 30 s or more. Each turn carries the
 /// published lines it covers so the pane can delete exactly those, and the
 /// remote speaker's name where `labels` has one.
+#[cfg(test)]
 fn turns(entries: &[crate::meeting::TranscriptEntry], labels: crate::meeting::Labels) -> Vec<Turn> {
+    display_turns(entries, labels, false)
+}
+
+fn display_turns(
+    entries: &[crate::meeting::TranscriptEntry],
+    labels: crate::meeting::Labels,
+    indexed: bool,
+) -> Vec<Turn> {
+    // A shared microphone can change speakers without changing tracks.
+    // Keep each indexed line aligned with its own audio and deletion key.
+    if indexed {
+        let mut end = 0;
+        return entries
+            .iter()
+            .map(|e| {
+                let pause = e.start_ms.saturating_sub(end);
+                let pause_before_ms = (end > 0 && pause >= 30_000).then_some(pause);
+                end = end.max(e.end_ms);
+                let label = labels.of(e);
+                Turn {
+                    mine: e.source == crate::meeting::MeetingSource::Microphone,
+                    name: label.name().cloned(),
+                    voice: label.voice().cloned(),
+                    start_ms: e.start_ms,
+                    text: e.text.clone(),
+                    pause_before_ms,
+                    entries: vec![crate::meeting::TranscriptEntryKey::of(e)],
+                }
+            })
+            .collect();
+    }
     let mut previous_end: Option<u64> = None;
     let mut cursor = 0;
     crate::meeting::coalesce_transcript(entries.iter().cloned())
@@ -428,6 +467,10 @@ mod tests {
             ),
             line(MeetingSource::Microphone, 20_000, 23_000, "A pause later."),
         ];
+        let indexed = display_turns(&entries, crate::meeting::Labels::default(), true);
+        assert_eq!(indexed.len(), entries.len());
+        assert_eq!(indexed[1].text, "Second.");
+        assert_eq!(indexed[1].entries, [TranscriptEntryKey::of(&entries[1])]);
         let keys = |turn: &Turn| turn.entries.clone();
         let of = TranscriptEntryKey::of;
         let turns = turns(&entries, crate::meeting::Labels::default());

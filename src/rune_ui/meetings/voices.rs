@@ -1,5 +1,6 @@
 //! Review persistent identities without modifying the original transcript.
 use super::*;
+pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit};
 
 #[derive(Default)]
@@ -13,7 +14,8 @@ pub(super) struct Review {
     offset: usize,
     rev: (bool, u64),
     failed: bool,
-    busy: bool,
+    activity: (library::Progress, u64),
+    playing: Option<usize>,
 }
 pub(super) fn poll(ui: &mut Ui) -> bool {
     if ui.meetings.view == View::Voices && !on(ui) {
@@ -24,18 +26,19 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     let state = &mut ui.meetings.voices;
     let rev = library::revision();
     let failed = library::failed();
-    let busy = library::busy();
+    let activity = library::progress();
+    let playing = library::playing();
     if state.rev == rev && state.failed == failed {
-        if state.busy != busy {
-            state.busy = busy;
-            return true;
-        }
-        return false;
+        let changed = state.activity != activity || state.playing != playing;
+        state.activity = activity;
+        state.playing = playing;
+        return changed;
     }
     if !rev.0 {
         *state = Review::default();
     }
-    state.busy = busy;
+    state.activity = activity;
+    state.playing = playing;
     state.rev = rev;
     state.failed = failed;
     state.selected = None;
@@ -67,16 +70,83 @@ fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
         ..Default::default()
     };
 }
-pub(super) fn review(p: Paint, id: &str, turn: &Turn) -> Option<El> {
-    let book = library::snapshot()?;
-    let end = turn.entries.last()?.end_ms;
-    let (i, s) = book.samples.iter().enumerate().find(|(_, s)| {
-        s.microphone == turn.mine && s.meeting == id && s.start < end && s.end > turn.start_ms
-    })?;
-    let voice = s.voice;
-    Some(action(p, "review-voice", tr("Review voice"), move |ui| {
-        choose(ui, voice, Some(i))
-    }))
+fn status(ui: &Ui, p: Paint, book: &library::Book) -> El {
+    use library::Progress;
+    let (stage, remaining) = library::progress();
+    let meeting = |id: &str| {
+        ui.meetings
+            .meeting(id)
+            .map(|m| format!("{} · {}", m.day, m.clock))
+            .unwrap_or_default()
+    };
+    let mut message = match stage {
+        _ if library::failed() => tr("Voice library unavailable").to_owned(),
+        Progress::Loading => tr("Opening voice library…").to_owned(),
+        Progress::Model => tr("Waiting for CAM++…").to_owned(),
+        Progress::Reading(id, mic) => format!(
+            "{} · {}",
+            if mic {
+                tr("Analysing microphone")
+            } else {
+                tr("Analysing system audio")
+            },
+            meeting(&id)
+        ),
+        Progress::Unavailable(id) => {
+            format!("{} · {}", tr("Voice analysis unavailable"), meeting(&id))
+        }
+        Progress::Idle if library::snapshot().is_none() => tr("Checking recordings…").to_owned(),
+        Progress::Idle if remaining > 0 => tr("Checking recordings…").to_owned(),
+        Progress::Idle => tr_fill(
+            "Up to date · {} to review",
+            &book
+                .samples
+                .iter()
+                .filter(|s| !s.confirmed)
+                .count()
+                .to_string(),
+        ),
+    };
+    if remaining > 0 {
+        message.push_str(&format!(
+            " · {}",
+            tr_fill("{} queued", &remaining.to_string())
+        ));
+    }
+    text(message)
+        .key("voice-progress")
+        .font(p.k.ty.small)
+        .color(p.muted())
+        .wrap()
+}
+
+fn sample_info(s: &library::Sample) -> String {
+    format!(
+        "{} – {} · {}",
+        crate::meeting::format_duration(s.start),
+        crate::meeting::format_duration(s.end),
+        if s.microphone {
+            tr("Microphone")
+        } else {
+            tr("System audio")
+        }
+    )
+}
+
+fn excerpt(meeting: &Meeting, s: &library::Sample) -> Option<String> {
+    let words = meeting
+        .turns()
+        .iter()
+        .filter(|t| {
+            t.mine == s.microphone
+                && t.entries
+                    .iter()
+                    .any(|e| e.start_ms < s.end && e.end_ms > s.start)
+        })
+        .map(|t| t.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!words.is_empty()).then_some(words)
 }
 pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
     if on(ui) {
@@ -123,14 +193,23 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
             .color(p.muted());
     }
     let rev = library::revision();
-    action(p, &format!("listen-{index}"), tr("Play"), move |_| {
-        if rev == library::revision()
-            && let Some(book) = library::snapshot()
-            && let Some(s) = book.samples.get(index)
-        {
-            library::play(s)
-        }
-    })
+    action(
+        p,
+        &format!("listen-{index}"),
+        if library::playing() == Some(index) {
+            tr("Stop")
+        } else {
+            tr("Play")
+        },
+        move |_| {
+            if rev == library::revision()
+                && let Some(book) = library::snapshot()
+                && let Some(s) = book.samples.get(index)
+            {
+                library::play(index, s)
+            }
+        },
+    )
 }
 pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
@@ -152,6 +231,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
         .key("voice-search");
     let mut list = col().key("voice-list").label(tr("Voices"));
     let book = library::snapshot().unwrap_or_default();
+    let colours = speakers::palette(p, &book);
     let query = state.search.text.trim().to_lowercase();
     let mut grouped = std::collections::BTreeMap::<u64, Vec<usize>>::new();
     for (i, s) in book.samples.iter().enumerate() {
@@ -200,7 +280,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     key: format!("voice-{id}"),
                     title: name.clone(),
                     meta,
-                    meta_ink: None,
+                    meta_ink: colours.get(&id).copied(),
                     time: String::new(),
                     hover: Vec::new(),
                     selected: chosen == Some(id),
@@ -211,7 +291,13 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             .position_in_set(position + 1, visible.len()),
         );
     }
-    let column = ld::list_column(p, search, "voice-list-scroll", list);
+    let column = ld::list_column_with_rail(
+        p,
+        search,
+        Some(status(ui, p, &book)),
+        "voice-list-scroll",
+        list,
+    );
     let render = |detail| (actions, ld::body(p, "voice-library", column, detail));
     if library::failed() {
         return render(ld::empty_state(
@@ -288,7 +374,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
         tr_fill("{} samples", &total.to_string())
     };
     let meta = vec![ld::meta_text(p, &sample_count)];
-    let line = |key: &str| row().key(key.to_owned()).gap(8.);
+    let line = |key: &str| row().key(key.to_owned()).gap(8.).flex_wrap().center_y();
     let label = |s: String| {
         text(s)
             .key("label")
@@ -300,25 +386,15 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
         let s = &book.samples[i];
         if let Some(meeting) = ui.meetings.meeting(&s.meeting) {
             body = body.child(
-                text(format!(
-                    "{} · {}",
-                    meeting.title,
-                    crate::meeting::format_duration(s.start)
-                ))
-                .key("meeting")
-                .font(p.k.ty.small)
-                .color(p.muted())
-                .wrap(),
+                text(format!("{} · {}", meeting.title, sample_info(s)))
+                    .key("meeting")
+                    .font(p.k.ty.small)
+                    .color(p.muted())
+                    .wrap(),
             );
-            if let Some(turn) = meeting.turns().iter().find(|turn| {
-                turn.mine == s.microphone
-                    && turn
-                        .entries
-                        .iter()
-                        .any(|e| e.start_ms < s.end && e.end_ms > s.start)
-            }) {
+            if let Some(words) = excerpt(meeting, s) {
                 body = body.child(
-                    text(turn.text.clone())
+                    text(words)
                         .key("excerpt")
                         .font(p.k.ty.body)
                         .color(p.text())
@@ -450,21 +526,25 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     p,
                     "review",
                     if s.confirmed {
-                        tr("Confirmed")
+                        tr("Change")
                     } else {
                         tr("Review")
                     },
                     move |ui| choose(ui, id, Some(i)),
                 ))
-                .child(label(format!(
-                    "{} · {}",
-                    crate::meeting::format_duration(s.start),
-                    if s.microphone {
-                        tr("Microphone")
-                    } else {
-                        tr("System audio")
-                    }
-                )));
+                .child(ld::meta_text(p, &sample_info(s)));
+            if s.confirmed {
+                r = r.child(
+                    text(tr("Confirmed"))
+                        .key("confirmed")
+                        .font(p.k.ty.small)
+                        .color(p.muted()),
+                );
+            } else {
+                r = r.child(action(p, "confirm-sample", tr("Confirm"), move |_| {
+                    library::change(Edit::Assign(i, id), rev)
+                }));
+            }
             if let Some(suggestion) = s.suggestion.clone() {
                 r = r.child(action(p, "suggestion", &suggestion.clone(), move |_| {
                     library::change(Edit::Rename(id, suggestion.clone()), rev)
@@ -472,18 +552,13 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             }
             let mut block = col().key(format!("block-{i}")).gap(6.).child(r);
             if let Some(m) = ui.meetings.meeting(&s.meeting)
-                && let Some(t) = m.turns().iter().find(|t| {
-                    t.mine == s.microphone
-                        && t.entries
-                            .iter()
-                            .any(|e| e.start_ms < s.end && e.end_ms > s.start)
-                })
+                && let Some(words) = excerpt(m, s)
             {
                 block = block.child(
-                    text(t.text.clone())
+                    text(words)
                         .font(p.k.ty.body)
                         .color(p.text())
-                        .truncate()
+                        .wrap()
                         .key("preview"),
                 );
             }

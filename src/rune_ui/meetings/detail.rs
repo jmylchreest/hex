@@ -470,15 +470,19 @@ pub(super) fn transcript(
             Status::Interrupted | Status::Failed => tr("No recoverable transcript is available."),
         });
     }
-    let _ = ui;
     let listening = meeting.status == Status::Recording && !stop_pending;
     let turn_count = turns.len();
     let row_count = turn_count + usize::from(listening);
     let imported = meeting.imported;
     let turns = std::sync::Arc::clone(turns);
-    let meeting_id = meeting.id.clone();
+    let speakers = if !selecting && voices::on(ui) {
+        voices::speakers::Key::new(p, meeting)
+    } else {
+        None
+    };
+    let legend = speakers.as_ref().map(|key| key.legend(p));
     let key_turns = std::sync::Arc::clone(&turns);
-    col()
+    let lines = col()
         .key("turns")
         .gap(16.0)
         .growth(rune::GrowthSpec::default())
@@ -512,23 +516,27 @@ pub(super) fn transcript(
                         imported,
                         ui.meetings.selection.contains(turn),
                     )
-                } else if voices::on(ui)
-                    && let Some(review) = voices::review(p, &meeting_id, turn)
-                {
-                    col()
-                        .key(format!("turn{index}"))
-                        .gap(4.)
-                        .children(turn_line(p, index, turn, imported))
-                        .child(review)
                 } else if turn.pause_before_ms.is_some() {
                     col()
                         .key(format!("turn-row{index}"))
                         .gap(16.0)
-                        .children(turn_line(p, index, turn, imported))
+                        .children(labelled_turn(
+                            p,
+                            index,
+                            turn,
+                            imported,
+                            speakers.as_ref().and_then(|k| k.label(index)),
+                        ))
                 } else {
-                    turn_line(p, index, turn, imported)
-                        .pop()
-                        .unwrap_or_else(rune::el)
+                    labelled_turn(
+                        p,
+                        index,
+                        turn,
+                        imported,
+                        speakers.as_ref().and_then(|k| k.label(index)),
+                    )
+                    .pop()
+                    .unwrap_or_else(rune::el)
                 }
             },
         )
@@ -537,7 +545,16 @@ pub(super) fn transcript(
             selecting,
             listening,
             crate::meeting::voices::revision(),
-        ))
+        ));
+    if let Some(key) = legend {
+        col()
+            .key("speaker-transcript")
+            .gap(12.)
+            .child(key)
+            .child(lines)
+    } else {
+        lines
+    }
 }
 
 /// A section of the detail's body (Summary, Chapters, Transcript): a muted
@@ -586,6 +603,17 @@ impl Turn {
 /// One turn of a transcript: the pause before it, if any, then the speaker,
 /// the time, and the words. An imported meeting has one track: Speaker.
 pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> Vec<El> {
+    labelled_turn(p, index, turn, imported, None)
+}
+
+fn labelled_turn(
+    p: Paint,
+    index: usize,
+    turn: &Turn,
+    imported: bool,
+    label: Option<(String, rune::Color)>,
+) -> Vec<El> {
+    let (speaker, ink) = label.unwrap_or_else(|| (turn.speaker(imported).into_owned(), p.muted()));
     let mut els = Vec::new();
     if let Some(pause) = turn.pause_before_ms {
         els.push(
@@ -604,10 +632,10 @@ pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> 
                     .key("speaker")
                     .gap(8.0)
                     .child(
-                        text(turn.speaker(imported).into_owned())
+                        text(speaker)
                             .key("name")
                             .font(p.k.ty.small_medium)
-                            .color(p.muted()),
+                            .color(ink),
                     )
                     .child(
                         text(crate::meeting::format_duration(turn.start_ms))

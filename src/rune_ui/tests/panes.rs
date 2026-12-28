@@ -4751,10 +4751,21 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     refresh(&mut rt);
     assert!(rt.find("voices").is_none());
     use crate::meeting::voices;
-    voices::show_fixture(Some(voices::review_fixture()));
+    let mut book = voices::review_fixture();
+    for (s, start) in book.samples.iter_mut().zip([9000, 20000]) {
+        s.meeting = "preview-notes".into();
+        s.start = start;
+        s.end = start + 1000;
+    }
+    voices::show_fixture(Some(book));
+    refresh(&mut rt);
+    assert!(rt.find("speaker-key").is_some());
+    assert!(rt.find("review-voice").is_none());
     tap(&mut rt, "meetings-view/segment1");
     assert_eq!(rt.state.meetings.view, meetings::View::Voices);
     assert!(rt.find("voice-detail").is_some());
+    assert!(rt.find("voice-progress").is_some());
+    assert!(rt.find("confirm-sample").is_some());
     assert!(rt.find("listen-0").is_some());
     tap(&mut rt, "voice-2");
     assert!(rt.find("listen-1").is_some());

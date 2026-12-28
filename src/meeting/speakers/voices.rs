@@ -265,6 +265,7 @@ pub fn failed() -> bool {
     ERROR.load(Ordering::Relaxed)
 }
 fn publish(book: Option<Book>) {
+    *PREVIEW.lock().unwrap() = None;
     *BOOK.lock().unwrap() = book.map(Arc::new);
     ERROR.store(false, Ordering::Relaxed);
     REV.fetch_add(1, Ordering::Release);
@@ -331,32 +332,80 @@ fn audio(id: &str, microphone: bool) -> Option<WavSpanReader> {
             .join(track(microphone)),
     )
 }
-pub fn play(sample: &Sample) {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum Progress {
+    #[default]
+    Idle,
+    Loading,
+    Model,
+    Reading(String, bool),
+    Unavailable(String),
+}
+static PROGRESS: Mutex<Progress> = Mutex::new(Progress::Idle);
+static PENDING: AtomicU64 = AtomicU64::new(0);
+static INDEXER: Mutex<()> = Mutex::new(());
+pub fn progress() -> (Progress, u64) {
+    (
+        PROGRESS.lock().unwrap().clone(),
+        PENDING.load(Ordering::Relaxed),
+    )
+}
+fn report(stage: Progress) {
+    *PROGRESS.lock().unwrap() = stage;
+}
+
+static PLAYBACK: Mutex<()> = Mutex::new(());
+static PREVIEW: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+static TOKEN: AtomicU64 = AtomicU64::new(0);
+pub fn playing() -> Option<usize> {
+    PREVIEW.lock().unwrap().map(|(i, _)| i)
+}
+pub fn play(index: usize, sample: &Sample) {
+    let token = TOKEN.fetch_add(1, Ordering::Relaxed);
+    let mut active = PREVIEW.lock().unwrap();
+    if active.take().is_some_and(|(i, _)| i == index) {
+        return;
+    }
+    *active = Some((index, token));
+    drop(active);
     let sample = sample.clone();
     std::thread::spawn(move || {
-        if !crate::labs::voice_recognition() {
-            return;
-        }
-        let samples = if !sample.clip.is_empty() {
-            sample.clip.iter().map(|x| *x as f32 / 32768.).collect()
-        } else if let Some((pcm, true)) = audio(&sample.meeting, sample.microphone)
-            .and_then(|mut wav| wav.read_range_ms(sample.start, sample.end))
-        {
-            pcm
-        } else {
-            return;
-        };
-        if let Ok(mut sink) = crate::audio::open_default_output_sink() {
-            sink.log_on_drop(false);
-            let player = rodio::Player::connect_new(sink.mixer());
-            player.append(rodio::buffer::SamplesBuffer::new(
-                1.try_into().unwrap(),
-                16000.try_into().unwrap(),
-                samples,
-            ));
-            player.sleep_until_end();
+        preview(&sample, index, token);
+        let mut active = PREVIEW.lock().unwrap();
+        if *active == Some((index, token)) {
+            *active = None;
         }
     });
+}
+fn preview(sample: &Sample, index: usize, token: u64) {
+    let _output = PLAYBACK.lock().unwrap();
+    let current =
+        || *PREVIEW.lock().unwrap() == Some((index, token)) && crate::labs::voice_recognition();
+    if !current() {
+        return;
+    }
+    let samples = if !sample.clip.is_empty() {
+        sample.clip.iter().map(|x| *x as f32 / 32768.).collect()
+    } else if let Some((pcm, true)) = audio(&sample.meeting, sample.microphone)
+        .and_then(|mut wav| wav.read_range_ms(sample.start, sample.end))
+    {
+        pcm
+    } else {
+        return;
+    };
+    if let Ok(mut sink) = crate::audio::open_default_output_sink() {
+        sink.log_on_drop(false);
+        let player = rodio::Player::connect_new(sink.mixer());
+        player.append(rodio::buffer::SamplesBuffer::new(
+            1.try_into().unwrap(),
+            16000.try_into().unwrap(),
+            samples,
+        ));
+        while current() && !player.empty() {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        player.stop();
+    }
 }
 pub fn scan(root: &Path, meetings: &[Arc<Meeting>]) {
     if !crate::labs::voice_recognition() {
@@ -369,24 +418,29 @@ pub fn scan(root: &Path, meetings: &[Arc<Meeting>]) {
         return;
     }
     let book = snapshot();
-    let next = meetings
-        .iter()
-        .find(|m| {
-            !m.in_progress
-                && m.status == MeetingStatus::Complete
-                && !m.entries.is_empty()
-                && [false, true].into_iter().any(|mic| {
-                    enabled(mic)
-                        && book.as_ref().is_none_or(|b| !b.processed(&m.id, mic))
-                        && root.join(&m.id).join(track(mic)).is_file()
-                })
-        })
-        .cloned();
+    let mut pending = meetings.iter().filter(|m| {
+        !m.in_progress
+            && m.status == MeetingStatus::Complete
+            && !m.entries.is_empty()
+            && [false, true].into_iter().any(|mic| {
+                enabled(mic)
+                    && book.as_ref().is_none_or(|b| !b.processed(&m.id, mic))
+                    && root.join(&m.id).join(track(mic)).is_file()
+            })
+    });
+    let next = pending.next().cloned();
+    PENDING.store(pending.count() as u64, Ordering::Relaxed);
     if next.is_none() && book.is_some() {
+        if let Ok(_idle) = INDEXER.try_lock() {
+            report(Progress::Idle);
+        }
         BUSY.store(false, Ordering::Release);
         return;
     }
     std::thread::spawn(move || {
+        if snapshot().is_none() {
+            report(Progress::Loading);
+        }
         run(next);
         BUSY.store(false, Ordering::Release);
     });
@@ -428,7 +482,10 @@ fn run(next: Option<Arc<Meeting>>) {
             return;
         }
         match store::load() {
-            Ok(book) => publish(Some(book)),
+            Ok(book) => {
+                publish(Some(book));
+                report(Progress::Idle);
+            }
             Err(_) => {
                 ERROR.store(true, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_secs(2));
@@ -441,20 +498,35 @@ fn run(next: Option<Arc<Meeting>>) {
     index(&m.id, &m.manifest.speakers, &m.entries);
 }
 fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
+    let _index = INDEXER.lock().unwrap();
     for microphone in [false, true] {
         if enabled(microphone) && snapshot().is_some_and(|b| !b.processed(id, microphone)) {
             index_track(id, speakers, entries, microphone);
+            let mut stage = PROGRESS.lock().unwrap();
+            if matches!(*stage, Progress::Reading(..)) {
+                *stage = Progress::Idle;
+            }
+            if matches!(*stage, Progress::Model | Progress::Unavailable(_)) {
+                break;
+            }
         }
     }
 }
 fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], microphone: bool) {
+    if !crate::meeting::root().is_ok_and(|root| root.join(id).join(track(microphone)).is_file()) {
+        return;
+    }
     let Some(path) = model::installed_or_kick_background() else {
+        report(Progress::Model);
         return;
     };
+    report(Progress::Reading(id.to_owned(), microphone));
     let Some(engine) = shared_embedder(&path) else {
+        report(Progress::Unavailable(id.to_owned()));
         return;
     };
     let Some(mut wav) = audio(id, microphone) else {
+        report(Progress::Unavailable(id.to_owned()));
         return;
     };
 
