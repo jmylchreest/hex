@@ -7,10 +7,11 @@ pub(super) fn card(
     p: Paint,
     layer: &mut Vec<El>,
     i: usize,
-    s: &library::Sample,
+    book: &library::Book,
     rev: u64,
     queued: bool,
 ) -> El {
+    let s = &book.samples[i];
     let id = s.voice;
     let active = library::playing() == Some(i);
     let mut controls = row()
@@ -53,9 +54,9 @@ pub(super) fn card(
         "reject-sample",
         p.k.glyph.close,
         None,
-        tr("Wrong speaker? Reassign this sample"),
+        tr("Delete fingerprint…"),
         None,
-        move |ui, _| choose(ui, id, Some(i)),
+        move |ui, _| ui.meetings.voices.deleting = Some((i, rev)),
     ));
     let key = Menu::VoiceSample(i, rev);
     let open = ui.open == Some(key);
@@ -75,7 +76,7 @@ pub(super) fn card(
         .open(open)
         .on_close(|ui: &mut Ui| ui.open = None)
         .item(
-            MenuItem::new(tr("Move to existing voice…")).on_select(move |ui: &mut Ui| {
+            MenuItem::new(tr("Reassign…")).on_select(move |ui: &mut Ui| {
                 ui.open = None;
                 choose(ui, id, Some(i));
             }),
@@ -102,12 +103,66 @@ pub(super) fn card(
             }),
         );
     }
+    menu = menu
+        .separator()
+        .item(
+            MenuItem::new(tr("Delete fingerprint…")).on_select(move |ui: &mut Ui| {
+                ui.open = None;
+                ui.meetings.voices.deleting = Some((i, rev));
+            }),
+        );
     controls = controls.child(menu.trigger(trigger).build(p.k, layer));
     let mut block = crate::rune_ui::controls::card_surface(p, &format!("block-{i}"))
         .px(12.)
         .py(8.)
         .gap(6.)
         .child(controls);
+    if ui.meetings.voices.deleting == Some((i, rev)) {
+        let prompt = if book.quality[&id].samples <= 1
+            && book.samples.iter().filter(|s| s.voice == id).count() == 1
+        {
+            tr(
+                "Delete this last fingerprint and its saved clip? This also removes the voice. The meeting recording stays.",
+            )
+        } else {
+            tr("Delete this fingerprint and its saved clip? The meeting recording stays.")
+        };
+        block = block
+            .child(
+                text(prompt)
+                    .key("delete-prompt")
+                    .font(p.k.ty.small)
+                    .color(p.text())
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .key("delete-actions")
+                    .gap(8.)
+                    .flex_wrap()
+                    .child(action(p, "cancel-delete", tr("Cancel"), |ui| {
+                        ui.meetings.voices.deleting = None
+                    }))
+                    .child(action(
+                        p,
+                        "delete-fingerprint",
+                        tr("Delete fingerprint"),
+                        move |ui| {
+                            ui.meetings.voices.deleting = None;
+                            library::change(Edit::Delete(i), rev);
+                        },
+                    )),
+            );
+    }
+    if book.quality[&id].outliers.contains(&i) {
+        block = block.child(
+            text(tr("Possible outlier · Check this voice"))
+                .key("outlier")
+                .font(p.k.ty.small)
+                .color(p.k.c.warning.fg)
+                .wrap(),
+        );
+    }
     if active {
         block = block.border(p.hair, p.accent());
     }

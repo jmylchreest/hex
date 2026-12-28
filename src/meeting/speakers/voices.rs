@@ -20,7 +20,9 @@ use zeroize::Zeroize;
 mod confirmed;
 mod discovery;
 mod profiles;
+mod quality;
 pub use profiles::{Confirmation, confirm, pending_indices, save_failed, save_profile, saving};
+pub use quality::Quality;
 mod store;
 pub(crate) use store::exists;
 
@@ -84,6 +86,8 @@ impl Drop for Sample {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Book {
     pub names: BTreeMap<u64, String>,
+    #[serde(skip)]
+    pub quality: BTreeMap<u64, Quality>,
     #[serde(default)]
     automatic: BTreeMap<u64, u16>,
     #[serde(default)]
@@ -106,7 +110,7 @@ pub enum Edit {
     Merge(u64, u64),
     Restore(usize),
     Unmerge(u64, u64),
-    Ignore(usize),
+    Delete(usize),
     Forget(u64),
     Clips(bool),
     Clear,
@@ -290,8 +294,12 @@ impl Book {
                     s.history.retain(|h| h.voice != id);
                 }
             }
-            Edit::Ignore(i) if i < self.samples.len() => {
-                self.samples.remove(i);
+            Edit::Delete(i) if i < self.samples.len() => {
+                let id = self.samples.remove(i).voice;
+                if !self.samples.iter().any(|s| s.voice == id) {
+                    self.automatic.remove(&id);
+                    self.colours.remove(&id);
+                }
             }
             Edit::Clips(on) => {
                 self.clips = on;
@@ -341,6 +349,7 @@ pub fn failed() -> bool {
 fn publish(mut book: Option<Book>) {
     if let Some(b) = book.as_mut() {
         b.allocate_colours();
+        b.assess();
     }
     *PREVIEW.lock().unwrap() = None;
     *BOOK.lock().unwrap() = book.map(Arc::new);
@@ -807,7 +816,7 @@ mod tests {
         b.indexed_mic.insert("example".into());
         assert!(!b.processed("example", true));
         b.discovered_mic.insert("example".into());
-        b.edit(Edit::Ignore(1));
+        b.edit(Edit::Delete(1));
         assert!(b.processed("example", true));
     }
     #[test]

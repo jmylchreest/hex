@@ -39,10 +39,11 @@ Previously collected samples remain until forgotten or the library is deleted.
    existing colours unchanged.
 3. Play a sample and select **✓** to confirm the speaker. The sample moves
    to **History** below the review queue. Expand it to replay or correct a
-   sample. The animated bars show playback activity. Select **×** to
-   compare voices and choose a correction. Opening the picker leaves the
-   sample unchanged. The **…** menu moves a single sample to a new or existing
-   voice. **Move back** restores its previous assignment.
+   sample. The animated bars show playback activity. Choose **… → Reassign…**
+   to listen to other voices and move one sample. **Move back** restores its
+   previous assignment. Choose **×** or **… → Delete fingerprint…** to
+   remove one fingerprint and its saved clip after confirmation. Deleting
+   the last sample removes that profile. The meeting recording stays intact.
 4. Under **Manage**, use Play beside a possible match to hear an available
    sample before choosing **Merge**. Hex prefers confirmed examples. In the
    destination profile, **Manage → Unmerge** restores samples still in that
@@ -68,6 +69,35 @@ once for missed speech while their audio is available.
 Indexed transcripts keep each original line separate so adjacent speakers on
 one microphone can have different labels. A long line may cover several
 samples. If the samples disagree, Hex keeps the original line label.
+
+## Profile quality
+
+The percentage estimates how much evidence supports a profile. It cannot
+predict the chance of correctly identifying someone. Confirmed audio counts
+the duration of fingerprint windows, including any brief pauses. Overlapping
+time within one meeting counts once, even across tracks. **Details** separates
+pending time from confirmed time and shows the duration of saved clips.
+Saved clips can include confirmed and unconfirmed samples.
+
+The score gives up to 35 points for confirmed time, 20 for distinct meetings,
+30 for consistency and 15 for separation from the closest confirmed voice.
+If no other voice has confirmed samples, Hex scales the available 85 points
+to 100. New profiles start at zero. The following are experimental minimums.
+
+| Stage | Confirmed time | Meetings |
+| --- | ---: | ---: |
+| Learning | First sample | 1 |
+| Developing | 15 seconds | 2 |
+| Good | 30 seconds | 3 |
+| Strong | 1 minute | 5 |
+| Established | 3 minutes | 10 |
+
+Hex compares each confirmed fingerprint with the average of the others,
+giving longer samples more weight up to 2.5 seconds. With at least three
+samples, unusual matches appear first in History. Review them before making
+corrections. Inconsistent samples or another similar profile can limit the
+stage. These checks run locally on the existing library. They do not collect
+new audio, track prediction outcomes or change automatic assignments.
 
 ## Storage and deletion
 

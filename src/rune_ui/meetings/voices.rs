@@ -2,6 +2,7 @@
 use super::*;
 mod clips;
 mod manage;
+mod quality;
 pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit};
 
@@ -15,6 +16,8 @@ pub(super) struct Review {
     save_state: (bool, bool),
     selected: Option<usize>,
     confirm: bool,
+    deleting: Option<(usize, u64)>,
+    details: bool,
     offset: usize,
     history: bool,
     history_offset: usize,
@@ -54,6 +57,7 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     state.rev = rev;
     state.failed = failed;
     state.selected = None;
+    state.deleting = None;
     true
 }
 fn action(p: Paint, key: &str, label: &str, press: impl Fn(&mut Ui) + 'static) -> El {
@@ -315,29 +319,12 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         let Some(indices) = grouped.get(&id) else {
             continue;
         };
-        let count = indices
-            .iter()
-            .map(|&i| &book.samples[i].meeting)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
+        let q = &book.quality[&id];
         let pending = indices
             .iter()
             .filter(|&&i| !book.samples[i].confirmed && !queued.contains(&i))
             .count();
-        let meta = if pending > 0 {
-            format!(
-                "{} · {} {}",
-                if count == 1 {
-                    tr("1 meeting").to_owned()
-                } else {
-                    tr_fill("{} meetings", &count.to_string())
-                },
-                pending,
-                tr("to review")
-            )
-        } else {
-            tr("Confirmed").to_owned()
-        };
+        let meta = quality::subtitle(q, pending);
         list = list.child(
             ld::item_with_title_colour(
                 p,
@@ -346,7 +333,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                     title: name.clone(),
                     meta,
                     meta_ink: None,
-                    time: String::new(),
+                    time: quality::bars(q).into(),
                     hover: Vec::new(),
                     selected: chosen == Some(id),
                 },
@@ -512,9 +499,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 }))
                 .child(action(p, "new", tr("New voice"), move |_| {
                     library::change(Edit::Separate(i), rev)
-                }))
-                .child(action(p, "ignore", tr("Ignore overlap"), move |_| {
-                    library::change(Edit::Ignore(i), rev)
                 })),
         );
         body = body.child(body_heading(
@@ -543,6 +527,9 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             body = body.child(r);
         }
     } else {
+        if !state.manage || state.voice != Some(id) {
+            body = body.child(quality::card(ui, p, &book, id, colours[&id]));
+        }
         if state.manage && state.voice == Some(id) {
             body = body.child(manage::editor(ui, p, id, &book, rev));
             let origins = book
@@ -607,9 +594,14 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                     continue;
                 }
             }
+            let q = &book.quality[&id];
             rows.sort_by_key(|&i| {
                 let s = &book.samples[i];
-                (std::cmp::Reverse(&s.meeting), s.start)
+                (
+                    !q.outliers.contains(&i),
+                    std::cmp::Reverse(&s.meeting),
+                    s.start,
+                )
             });
             let offset = if state.voice != Some(id) {
                 0
@@ -640,7 +632,15 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                             section.child(body_heading(p, &format!("past-{i}"), tr("Saved clips")));
                     }
                 }
-                section = section.child(clips::card(ui, p, layer, i, s, rev, queued.contains(&i)));
+                section = section.child(clips::card(
+                    ui,
+                    p,
+                    layer,
+                    i,
+                    &book,
+                    rev,
+                    queued.contains(&i),
+                ));
             }
             for (key, title, next) in [
                 ("prev", tr("Previous"), offset.checked_sub(20)),

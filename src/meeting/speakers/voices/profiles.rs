@@ -217,6 +217,9 @@ fn apply(batch: &[Request]) {
     {
         updated.refresh_clips();
     }
+    if batch.iter().any(|(a, _)| matches!(a, Action::Confirm(_))) {
+        updated.assess();
+    }
     let updated = Arc::new(updated);
     *BOOK.lock().unwrap() = Some(updated.clone());
     REV.fetch_add(1, Ordering::Release);
