@@ -9,6 +9,7 @@ pub(super) fn card(
     i: usize,
     s: &library::Sample,
     rev: u64,
+    queued: bool,
 ) -> El {
     let id = s.voice;
     let active = library::playing() == Some(i);
@@ -26,7 +27,9 @@ pub(super) fn card(
                 .shrink()
                 .wrap(),
         );
-    controls = if s.confirmed {
+    controls = if queued {
+        controls.child(Loader::new().build(p.k).key("saving-sample"))
+    } else if s.confirmed {
         controls.child(
             rune::icon(p.k.glyph.check_small, 16.)
                 .key("confirmed")
@@ -34,6 +37,7 @@ pub(super) fn card(
                 .label(tr("Confirmed")),
         )
     } else {
+        let clip = library::Confirmation::new(s);
         controls.child(ld::quiet_action(
             p,
             "confirm-sample",
@@ -41,7 +45,7 @@ pub(super) fn card(
             None,
             tr("Confirm speaker"),
             None,
-            move |_, _| library::change(Edit::Assign(i, id), rev),
+            move |ui, _| confirm(ui, clip.clone()),
         ))
     };
     controls = controls.child(ld::quiet_action(

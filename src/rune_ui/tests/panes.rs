@@ -4761,6 +4761,11 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
         s.start = start;
         s.end = start + 1000;
     }
+    let mut reviewed = book.samples[0].clone();
+    reviewed.start = 40000;
+    reviewed.end = 41000;
+    reviewed.confirmed = true;
+    book.samples.push(reviewed);
     voices::show_fixture(Some(book));
     refresh(&mut rt);
     assert!(rt.find("speaker-key").is_some());
@@ -4776,6 +4781,11 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     assert!(rt.find("voice-progress").is_some());
     assert!(rt.find("confirm-sample").is_some());
     assert!(rt.find("listen-0").is_some());
+    assert!(rt.find("listen-2").is_none());
+    tap(&mut rt, "voice-history");
+    assert!(rt.find("listen-2").is_some());
+    tap(&mut rt, "voice-history");
+    assert!(rt.find("listen-2").is_none());
     tap(&mut rt, "manage-voice");
     for key in [
         "nickname",

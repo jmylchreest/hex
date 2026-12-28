@@ -20,7 +20,7 @@ use zeroize::Zeroize;
 mod confirmed;
 mod discovery;
 mod profiles;
-pub use profiles::{save_failed, save_profile, saving};
+pub use profiles::{Confirmation, confirm, pending_indices, save_failed, save_profile, saving};
 mod store;
 pub(crate) use store::exists;
 
@@ -303,6 +303,9 @@ impl Book {
             }
             _ => return,
         }
+        self.finish_edit(feedback);
+    }
+    fn finish_edit(&mut self, feedback: bool) {
         if feedback {
             self.reconsider();
         }
@@ -435,7 +438,7 @@ static TOKEN: AtomicU64 = AtomicU64::new(0);
 pub fn playing() -> Option<usize> {
     PREVIEW.lock().unwrap().map(|(i, _)| i)
 }
-pub fn play(index: usize, sample: &Sample) {
+pub fn play(index: usize, sample: &Sample, wake: impl Fn() + Send + 'static) {
     let token = TOKEN.fetch_add(1, Ordering::Relaxed);
     let mut active = PREVIEW.lock().unwrap();
     if active.take().is_some_and(|(i, _)| i == index) {
@@ -445,11 +448,14 @@ pub fn play(index: usize, sample: &Sample) {
     drop(active);
     let sample = sample.clone();
     std::thread::spawn(move || {
+        wake();
         preview(&sample, index, token);
         let mut active = PREVIEW.lock().unwrap();
         if *active == Some((index, token)) {
             *active = None;
         }
+        drop(active);
+        wake();
     });
 }
 fn preview(sample: &Sample, index: usize, token: u64) {

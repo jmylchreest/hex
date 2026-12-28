@@ -34,8 +34,12 @@ Previously collected samples remain until forgotten or the library is deleted.
 2. In **Manage**, enter a name of up to 64 characters. Press Enter, click the
    pencil or select **Done** to save. Renaming affects the whole voice.
    Drag **Colour** to choose a hue, or choose **Automatic** to restore the
-   original colour. Renaming does not change anyone’s colour.
-3. Play a sample and select **✓** to confirm the speaker. Select **×** to
+   original colour. New voices get a hue as far as possible from their nearest
+   neighbour, including custom colours. The name breaks ties. Renaming leaves
+   existing colours unchanged.
+3. Play a sample and select **✓** to confirm the speaker. The sample moves
+   to **History** below the review queue. Expand it to replay or correct a
+   sample. The animated bars show playback activity. Select **×** to
    compare voices and choose a correction. Opening the picker leaves the
    sample unchanged. The **…** menu moves a single sample to a new or existing
    voice. **Move back** restores its previous assignment.
@@ -47,6 +51,12 @@ Previously collected samples remain until forgotten or the library is deleted.
    history. History is stored in the encrypted library and contains no extra
    audio. Undo cannot recover expired or deleted clips.
 5. Search Meetings for a nickname to find labelled turns.
+
+Each confirmation adds a reference fingerprint to that voice. Hex rechecks
+unconfirmed samples against the confirmed examples. Future clear segments
+can match a voice when the best example scores high enough and clearly beats
+the next voice. The count shows how many examples you have confirmed.
+There is no fixed count that guarantees accuracy or finishes training.
 
 Hex uses clear segments of 1.5 to 4 seconds for automatic matching. On the
 microphone track, it also groups additional excerpts of 0.8 to 5 seconds

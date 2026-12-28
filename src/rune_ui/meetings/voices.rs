@@ -16,6 +16,8 @@ pub(super) struct Review {
     selected: Option<usize>,
     confirm: bool,
     offset: usize,
+    history: bool,
+    history_offset: usize,
     rev: (bool, u64),
     failed: bool,
     activity: (library::Progress, u64),
@@ -80,7 +82,7 @@ fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
         ..Default::default()
     };
 }
-fn status(ui: &Ui, p: Paint, book: &library::Book) -> El {
+fn status(ui: &Ui, p: Paint, book: &library::Book, queued: usize) -> El {
     use library::Progress;
     let (stage, remaining) = library::progress();
     let meeting = |id: &str| {
@@ -114,6 +116,7 @@ fn status(ui: &Ui, p: Paint, book: &library::Book) -> El {
                 .iter()
                 .filter(|s| !s.confirmed)
                 .count()
+                .saturating_sub(queued)
                 .to_string(),
         ),
     };
@@ -188,6 +191,15 @@ pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
         None
     }
 }
+fn confirm(ui: &mut Ui, clip: library::Confirmation) {
+    let wake = ui.modes.waker.clone();
+    ui.meetings.voices.selected = None;
+    library::confirm(clip, move || {
+        if let Some(w) = &wake {
+            w()
+        }
+    });
+}
 fn play(ui: &Ui, p: Paint, index: usize) -> El {
     if let Some(book) = library::snapshot()
         && let Some(s) = book.samples.get(index)
@@ -204,7 +216,7 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
     }
     let rev = library::revision();
     let playing = library::playing() == Some(index);
-    ld::quiet_action(
+    let button = ld::quiet_action(
         p,
         &format!("listen-{index}"),
         if playing {
@@ -215,15 +227,48 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
         None,
         if playing { tr("Stop") } else { tr("Play") },
         None,
-        move |_, _| {
+        move |ui, _| {
             if rev == library::revision()
                 && let Some(book) = library::snapshot()
                 && let Some(s) = book.samples.get(index)
             {
-                library::play(index, s)
+                let wake = ui.modes.waker.clone();
+                library::play(index, s, move || {
+                    if let Some(w) = &wake {
+                        w()
+                    }
+                })
             }
         },
-    )
+    );
+    let mut meter = row()
+        .key("activity")
+        .w(12.)
+        .center_y()
+        .gap(2.)
+        .a11y_hidden();
+    if playing {
+        for (i, h) in [8., 14., 10.].into_iter().enumerate() {
+            meter = meter.child(
+                rune::el()
+                    .key(format!("pulse-{i}"))
+                    .size(2., h)
+                    .radius(1.)
+                    .fill(p.accent())
+                    .looping(rune::LoopSpec::opacity(
+                        0.48 + i as f64 * 0.09,
+                        0.,
+                        1.,
+                        0.25,
+                    )),
+            );
+        }
+    }
+    row()
+        .key(format!("player-{index}"))
+        .center_y()
+        .child(button)
+        .child(meter)
 }
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
@@ -245,6 +290,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         .key("voice-search");
     let mut list = col().key("voice-list").label(tr("Voices"));
     let book = library::snapshot().unwrap_or_default();
+    let queued = library::pending_indices(&book);
     let mut colours = speakers::palette(p, &book);
     if state.manage
         && let (Some(id), Some(h)) = (state.voice, state.hue)
@@ -276,7 +322,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             .len();
         let pending = indices
             .iter()
-            .filter(|&&i| !book.samples[i].confirmed)
+            .filter(|&&i| !book.samples[i].confirmed && !queued.contains(&i))
             .count();
         let meta = if pending > 0 {
             format!(
@@ -314,7 +360,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let column = ld::list_column_with_rail(
         p,
         search,
-        Some(status(ui, p, &book)),
+        Some(status(ui, p, &book, queued.len())),
         "voice-list-scroll",
         list,
     );
@@ -402,7 +448,18 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     } else {
         tr_fill("{} samples", &total.to_string())
     };
-    let mut meta = vec![ld::meta_text(p, &sample_count)];
+    let confirmed = grouped[&id]
+        .iter()
+        .filter(|&&i| book.samples[i].confirmed || queued.contains(&i))
+        .count();
+    let mut meta = vec![ld::meta_text(
+        p,
+        &format!(
+            "{} · {}",
+            sample_count,
+            tr_fill("{} confirmed", &confirmed.to_string())
+        ),
+    )];
     if library::saving() {
         meta.push(
             text(tr("Saving…"))
@@ -446,11 +503,12 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 );
             }
         }
+        let clip = library::Confirmation::new(s);
         body = body.child(
             line("compare")
                 .child(play(ui, p, i))
-                .child(action(p, "yes", tr("Confirm"), move |_| {
-                    library::change(Edit::Assign(i, id), rev)
+                .child(action(p, "yes", tr("Confirm"), move |ui| {
+                    confirm(ui, clip.clone())
                 }))
                 .child(action(p, "new", tr("New voice"), move |_| {
                     library::change(Edit::Separate(i), rev)
@@ -508,54 +566,103 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 body = body.child(manage::targets(ui, p, id, &book, rev, &colours));
             }
         }
-        let samples: Vec<_> = book
-            .samples
+        let (mut history, mut review): (Vec<_>, Vec<_>) = grouped[&id]
             .iter()
-            .enumerate()
-            .filter(|(_, s)| s.voice == id)
-            .collect();
-        let mut previous = None;
-        let mut rows = samples;
-        rows.sort_by_key(|(_, s)| (std::cmp::Reverse(&s.meeting), s.start));
-        let offset = if state.voice == Some(id) {
-            state.offset
-        } else {
-            0
-        };
-        for &(i, s) in rows.iter().skip(offset).take(20) {
-            let title = ui
-                .meetings
-                .meeting(&s.meeting)
-                .map_or(s.meeting.as_str(), |m| m.title.as_str());
-            if previous != Some(&s.meeting) {
-                previous = Some(&s.meeting);
-                if let Some(m) = ui.meetings.meeting(&s.meeting) {
-                    let meeting_id = s.meeting.clone();
-                    body = body.child(
-                        line(&format!("meeting-{i}"))
-                            .child(action(p, "open", title, move |ui| {
-                                ui.meetings.search = TextEdit::default();
-                                ui.meetings.select(meeting_id.clone());
-                                ui.meetings.view = View::Recordings;
-                            }))
-                            .child(ld::meta_text(p, &m.day)),
-                    );
+            .copied()
+            .partition(|i| book.samples[*i].confirmed || queued.contains(i));
+        for archived in [false, true] {
+            let rows = if archived { &mut history } else { &mut review };
+            if rows.is_empty() {
+                continue;
+            }
+            let mut section = col()
+                .key(if archived {
+                    "history-section"
                 } else {
-                    body = body.child(body_heading(p, &format!("past-{i}"), tr("Saved clips")));
+                    "review-section"
+                })
+                .gap(12.);
+            if archived {
+                let expanded = state.voice == Some(id) && state.history;
+                let title = if expanded {
+                    tr("Hide history")
+                } else {
+                    tr("History")
+                };
+                section = section.child(
+                    Button::new(format!("{} ({})", title, rows.len()))
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .expanded(expanded)
+                        .on_press(move |ui: &mut Ui| {
+                            let state = &mut ui.meetings.voices;
+                            state.voice = Some(id);
+                            state.history = !expanded;
+                        })
+                        .build(p.k)
+                        .key("voice-history"),
+                );
+                if !expanded {
+                    body = body.child(section);
+                    continue;
                 }
             }
-            body = body.child(clips::card(ui, p, layer, i, s, rev));
-        }
-        if rows.len() > offset + 20 {
-            body = body.child(action(p, "more", tr("Next"), move |ui| {
-                ui.meetings.voices.voice = Some(id);
-                ui.meetings.voices.offset += 20
-            }));
-        }
-        if offset > 0 {
-            body = body.child(action(p, "prev", tr("Previous"), |ui| {
-                ui.meetings.voices.offset -= 20
-            }));
+            rows.sort_by_key(|&i| {
+                let s = &book.samples[i];
+                (std::cmp::Reverse(&s.meeting), s.start)
+            });
+            let offset = if state.voice != Some(id) {
+                0
+            } else if archived {
+                state.history_offset
+            } else {
+                state.offset
+            };
+            let offset = offset.min((rows.len() - 1) / 20 * 20);
+            let mut previous = None;
+            for &i in rows.iter().skip(offset).take(20) {
+                let s = &book.samples[i];
+                if previous != Some(&s.meeting) {
+                    previous = Some(&s.meeting);
+                    if let Some(m) = ui.meetings.meeting(&s.meeting) {
+                        let meeting_id = s.meeting.clone();
+                        section = section.child(
+                            line(&format!("meeting-{i}"))
+                                .child(action(p, "open", &m.title, move |ui| {
+                                    ui.meetings.search = TextEdit::default();
+                                    ui.meetings.select(meeting_id.clone());
+                                    ui.meetings.view = View::Recordings;
+                                }))
+                                .child(ld::meta_text(p, &m.day)),
+                        );
+                    } else {
+                        section =
+                            section.child(body_heading(p, &format!("past-{i}"), tr("Saved clips")));
+                    }
+                }
+                section = section.child(clips::card(ui, p, layer, i, s, rev, queued.contains(&i)));
+            }
+            for (key, title, next) in [
+                ("prev", tr("Previous"), offset.checked_sub(20)),
+                (
+                    "more",
+                    tr("Next"),
+                    (rows.len() > offset + 20).then_some(offset + 20),
+                ),
+            ] {
+                if let Some(next) = next {
+                    section = section.child(action(p, key, title, move |ui| {
+                        let state = &mut ui.meetings.voices;
+                        state.voice = Some(id);
+                        if archived {
+                            state.history_offset = next;
+                        } else {
+                            state.offset = next;
+                        }
+                    }));
+                }
+            }
+            body = body.child(section);
         }
     }
     render(
