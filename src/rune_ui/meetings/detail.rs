@@ -476,6 +476,7 @@ pub(super) fn transcript(
     let row_count = turn_count + usize::from(listening);
     let imported = meeting.imported;
     let turns = std::sync::Arc::clone(turns);
+    let meeting_id = meeting.id.clone();
     let key_turns = std::sync::Arc::clone(&turns);
     col()
         .key("turns")
@@ -511,6 +512,14 @@ pub(super) fn transcript(
                         imported,
                         ui.meetings.selection.contains(turn),
                     )
+                } else if voices::on(ui)
+                    && let Some(review) = voices::review(p, &meeting_id, turn)
+                {
+                    col()
+                        .key(format!("turn{index}"))
+                        .gap(4.)
+                        .children(turn_line(p, index, turn, imported))
+                        .child(review)
                 } else if turn.pause_before_ms.is_some() {
                     col()
                         .key(format!("turn-row{index}"))
@@ -523,7 +532,12 @@ pub(super) fn transcript(
                 }
             },
         )
-        .virtual_rows_version((&meeting.id, selecting, listening))
+        .virtual_rows_version((
+            &meeting.id,
+            selecting,
+            listening,
+            crate::meeting::voices::revision(),
+        ))
 }
 
 /// A section of the detail's body (Summary, Chapters, Transcript): a muted

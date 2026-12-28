@@ -150,6 +150,7 @@ impl MeetingScanner {
         let scan = library.scan().map_err(|error| format!("{error:#}"))?;
         let now_ms = (crate::desktop::events::now_ms() / 1_000) * 1_000;
         let root = library.root();
+        crate::meeting::voices::scan(root, &scan.meetings);
         let seen: std::collections::HashSet<&str> = scan
             .meetings
             .iter()

@@ -106,6 +106,9 @@ pub fn meeting_retranscribe() -> bool {
 pub fn speaker_diarization() -> bool {
     feature_on(Feature::SpeakerDiarization)
 }
+pub fn voice_recognition() -> bool {
+    feature_on(Feature::VoiceRecognition)
+}
 
 /// Labs › Name voices from call apps: with Speaker names and Speaker
 /// diarization on, cluster voices even after the call app named someone and

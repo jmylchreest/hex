@@ -81,6 +81,7 @@ pub mod retranscribe;
 pub(crate) mod runtime;
 pub(crate) mod seen_calls;
 mod speakers;
+pub(crate) use speakers::voices;
 pub(crate) mod sweep;
 pub mod tags;
 mod transcript;
@@ -954,6 +955,7 @@ fn transcribe(
     keep_rename(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;
     export_final_markdown(manifest, &transcript);
+    voices::finished(directory, &manifest.speakers, &transcript);
     let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
     tracing::info!(
         meeting = manifest.id,

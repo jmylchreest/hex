@@ -4742,3 +4742,19 @@ fn routing_rules_modal_fits_and_scrolls_in_short_window() {
         "rule19 scrolled into view: {last:?} in {vp:?}"
     );
 }
+
+#[test]
+fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    assert!(rt.find("voices").is_none());
+    rt.state.settings.labs.voice_recognition = true;
+    refresh(&mut rt);
+    tap(&mut rt, "voices");
+    assert!(rt.find("voice-back").is_some());
+    tap(&mut rt, "voice-back");
+    assert!(rt.find("voices").is_some());
+    assert!(!rt.state.settings.labs.speaker_diarization);
+    rt.state.settings.labs.voice_recognition = false;
+    refresh(&mut rt);
+    assert!(rt.find("voices").is_none());
+}

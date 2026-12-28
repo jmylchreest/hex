@@ -61,6 +61,7 @@ mod resolve;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod slack;
 mod voiceprints;
+pub(crate) mod voices;
 mod watch;
 
 pub(super) use naming::{
@@ -389,7 +390,6 @@ impl Speakers {
     }
 
     /// The verified display name `id` goes by in this meeting, if named.
-    #[cfg(test)]
     pub fn name(&self, id: &SpeakerId) -> Option<&SpeakerName> {
         self.find(id).and_then(|speaker| speaker.name.as_ref())
     }

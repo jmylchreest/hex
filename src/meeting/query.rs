@@ -247,11 +247,13 @@ impl Passage {
 
 #[derive(Clone, PartialEq)]
 struct Fingerprint {
+    voices: (bool, u64),
     files: Vec<Option<(u64, Option<SystemTime>)>>,
     in_progress: bool,
 }
 
-const FINGERPRINT_FILES: [&str; 5] = [
+const FINGERPRINT_FILES: [&str; 6] = [
+    "confirmed-speakers.json",
     "manifest.json",
     super::transcript::ERROR_FILE,
     "transcript.ndjson",
@@ -584,20 +586,6 @@ fn write_skipped(output: &mut String, skipped: &[Skipped]) {
     }
 }
 
-fn fingerprint(directory: &Path) -> Fingerprint {
-    Fingerprint {
-        files: FINGERPRINT_FILES
-            .iter()
-            .map(|name| {
-                fs::metadata(directory.join(name))
-                    .ok()
-                    .map(|metadata| (metadata.len(), metadata.modified().ok()))
-            })
-            .collect(),
-        in_progress: recorder_holds_lock(directory),
-    }
-}
-
 /// Whether a recorder holds `active.lock`. Opens it read-only and tries a
 /// shared lock, so a stale lock file left by a finished recording reads as
 /// not in progress and nothing is created or written.
@@ -657,6 +645,7 @@ fn load(directory: &Path, id: &str, in_progress: bool) -> Result<Meeting> {
     };
     entries.retain(|entry| !entry.text.trim().is_empty());
     entries.sort_by_key(|entry| entry.start_ms);
+    super::voices::apply(directory, &mut manifest.speakers, &mut entries);
     Ok(Meeting {
         id: id.into(),
         manifest,

@@ -125,6 +125,7 @@ impl Feature {
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::SpeakerDiarization => "Speaker diarization",
+            Self::VoiceRecognition => "Voice recognition",
             Self::SpeakerVoiceNames => "Name voices from call apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
@@ -498,6 +499,9 @@ impl Feature {
             }
             Self::SpeakerDiarization => {
                 "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
+            }
+            Self::VoiceRecognition => {
+                "Recognise recurring voices with CAM++. Store encrypted voiceprints locally for new and past meetings. Review voices in Meetings"
             }
             Self::SpeakerVoiceNames => {
                 "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them"

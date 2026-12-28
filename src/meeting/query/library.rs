@@ -131,3 +131,18 @@ impl Library {
         }
     }
 }
+
+fn fingerprint(directory: &Path) -> Fingerprint {
+    Fingerprint {
+        voices: crate::meeting::voices::revision(),
+        files: FINGERPRINT_FILES
+            .iter()
+            .map(|name| {
+                fs::metadata(directory.join(name))
+                    .ok()
+                    .map(|metadata| (metadata.len(), metadata.modified().ok()))
+            })
+            .collect(),
+        in_progress: recorder_holds_lock(directory),
+    }
+}

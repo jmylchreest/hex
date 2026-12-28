@@ -61,6 +61,8 @@ transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e
 transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 [dependencies]
+aes-gcm = "0.10.3"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # The Transport trait in `opencode-ai` uses `bytes::Bytes` and `futures_core::Stream`;
 # both are already in Cargo.lock through Rune, so they add no crate.
 bytes = "1"

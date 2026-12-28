@@ -38,6 +38,7 @@ pub(in crate::rune_ui) mod radar_terms;
 mod selection;
 mod setup;
 mod tags;
+mod voices;
 
 use detail::*;
 pub(in crate::rune_ui) use header::{handle_escape, header_back, header_title};
@@ -127,6 +128,12 @@ impl Transcript {
         let mut search = String::with_capacity(cap);
         for (index, turn) in turns.iter().enumerate() {
             if index > 0 {
+                search.push(' ');
+            }
+            if crate::labs::voice_recognition()
+                && let Some(name) = &turn.name
+            {
+                search.push_str(&name.as_str().to_lowercase());
                 search.push(' ');
             }
             search.extend(turn.text.chars().flat_map(char::to_lowercase));
@@ -278,6 +285,7 @@ pub(super) struct RuntimeError {
 
 #[derive(Default)]
 pub(super) struct MeetingsPane {
+    voices: voices::Review,
     pub(super) view: View,
     /// Newest first, as the store lists them.
     pub(super) meetings: Vec<Meeting>,
@@ -520,7 +528,7 @@ impl MeetingsPane {
 /// The pane's frame work: the audio file dialog's answer and the end of a
 /// copy button's "Copied". True when either changed what the pane shows.
 pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
-    poll_import(ui) | poll_copied(ui, now, tx)
+    voices::poll(ui) | poll_import(ui) | poll_copied(ui, now, tx)
 }
 
 /// Ends a copy button's "Copied" on time; true when that changed what shows.
@@ -589,7 +597,12 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         return (actions, super::settings_body(p, "settings-scroll", content));
     }
     let action = recording_action(ui, p);
-    recordings(ui, p, layer, action)
+    if voices::on(ui) && ui.meetings.voices.open {
+        return voices::pane(ui, p);
+    }
+    let (mut actions, body) = recordings(ui, p, layer, action);
+    actions.extend(voices::header(ui, p));
+    (actions, body)
 }
 
 /// Under refined navigation the settings subpage keeps only an active

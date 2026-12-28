@@ -1289,6 +1289,19 @@
       "title": "Speaker diarization"
     },
     {
+      "added": "2026-12-28",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "voice-recognition",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Recognise recurring voices with CAM++. Store encrypted voiceprints locally for new and past meetings. Review voices in Meetings",
+      "title": "Voice recognition"
+    },
+    {
       "added": "2026-12-25",
       "group": "meetings",
       "groupTitle": "Meetings",

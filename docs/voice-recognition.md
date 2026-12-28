@@ -1,0 +1,59 @@
+# Voice recognition (experimental)
+
+Enable **Labs → Voice recognition** to recognise recurring voices on the
+remote track of recorded meetings and imported audio. Hex uses the same
+on-demand CAM++ model as speaker diarization. The switch leaves your existing
+diarization and call-app naming preferences unchanged.
+
+Enable this only for recordings you have permission to process this way.
+Opening Meetings starts indexing past recordings with available audio, newest
+first. Newly finished recordings are also processed in the background. Leave
+Meetings open to catch up after a model download. Transcripts alone cannot
+supply fingerprints. The microphone track stays labelled You.
+
+## Review a voice
+
+1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
+2. Play an excerpt and use Rename, or select the name suggested from the
+   original transcript. Renaming affects the whole voice.
+3. Choose Review on a sample or Review voice on a transcript turn. Compare
+   the selected segment with another example. Confirm it, assign it to another
+   voice, split it into a new voice, or ignore overlapping speech.
+4. Merge duplicate voices only after listening to both. A merge moves all
+   samples to the destination nickname. There is no one-click undo.
+5. Search Meetings for a nickname to find labelled turns.
+
+A segment is a clean window of 1.5 to 4 seconds. A displayed transcript turn
+can contain several windows. Review voice opens the first matching window.
+Use the voice's sample list for the others. If windows disagree on a line,
+Hex avoids automatically naming that line.
+
+## Storage and deletion
+
+Voiceprints, timestamps, suggestions and optional clips live in
+`voices-v1.enc` in the Hex support directory. The key is held in the system
+credential store. On Linux this requires an unlocked Secret Service. There
+is no plaintext biometric fallback. If the key is lost, the library cannot
+be restored from its file alone.
+
+Clip retention is off by default. Playback uses the recording while available.
+Opting into clips saves up to three excerpts per voice separately from meeting
+audio. These can outlive deletion of the recording. Turn clip retention off
+to erase the saved excerpts. Deleting a meeting does not forget a voice.
+
+**Forget voice** removes that voice's samples. Switch the Lab off and choose
+**Delete voice library** in Meetings to erase the encrypted library.
+Re-enabling the Lab after deletion can rediscover voices from retained audio.
+
+User-confirmed labels are transcript data. They are stored as names and time
+ranges in `confirmed-speakers.json` beside the transcript, without vectors,
+clips or voice IDs. They remain after disabling the Lab. Previously exported
+Markdown files are unchanged. Automatic nicknames are displayed while the
+desktop library is loaded. Separate CLI processes can read confirmed labels.
+
+## Experimental limits
+
+Similarity scores are heuristics. A different headset, background noise or
+similar voices may cause mistakes. Confirmations supply examples and can
+reassign very similar provisional samples across meetings. They never retrain
+CAM++ or override another confirmation. Do not use a match for authentication.

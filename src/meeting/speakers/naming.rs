@@ -235,7 +235,7 @@ pub(in crate::meeting) struct LiveCarryover {
 }
 
 pub(in crate::meeting) fn kick_diarization_model_if_enabled() {
-    if crate::labs::speaker_diarization() {
+    if crate::labs::speaker_diarization() || crate::labs::voice_recognition() {
         let _ = model::installed_or_kick_background();
     }
 }
@@ -497,7 +497,7 @@ pub(in crate::meeting) fn name_transcript_timed(
         entries,
         entry_words,
         crate::app_settings::meeting_speaker_names(),
-        crate::labs::speaker_diarization(),
+        crate::labs::speaker_diarization() || crate::labs::voice_recognition(),
         crate::labs::speaker_voice_names(),
         None,
         live,
@@ -717,7 +717,7 @@ impl LiveNames {
             entries,
             entry_words,
             crate::app_settings::meeting_speaker_names(),
-            crate::labs::speaker_diarization(),
+            crate::labs::speaker_diarization() || crate::labs::voice_recognition(),
             crate::labs::speaker_voice_names(),
             None,
         )

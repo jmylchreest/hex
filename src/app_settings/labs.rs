@@ -418,6 +418,7 @@ pub struct LabsSettings {
     /// audio as Speaker 1, Speaker 2, and so on, using ephemeral in-RAM
     /// embeddings that never touch disk (every OS; Labs › Speaker diarization).
     pub speaker_diarization: bool,
+    pub voice_recognition: bool,
     /// With Speaker names and Speaker diarization on, voice clusters still
     /// run after the call app named someone, and a cluster whose clean named
     /// speech is consistently one person names that person's other lines
@@ -933,6 +934,7 @@ impl Default for LabsSettings {
             meeting_tags: false,
             meeting_retranscribe: false,
             speaker_diarization: false,
+            voice_recognition: false,
             speaker_voice_names: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,

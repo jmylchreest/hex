@@ -43,11 +43,11 @@ pub(in crate::meeting::speakers) struct SoloFloorHold {
 }
 
 /// One purity-verified acoustic seed window held strictly in RAM.
-pub(super) struct Seed {
-    pub(super) span: Interval,
-    pub(super) embedding: Embedding,
-    pub(super) half_cosine: f32,
-    pub(super) floor_holder: Option<ParticipantKey>,
+pub(in crate::meeting::speakers) struct Seed {
+    pub(in crate::meeting::speakers) span: Interval,
+    pub(in crate::meeting::speakers) embedding: Embedding,
+    pub(in crate::meeting::speakers) half_cosine: f32,
+    pub(in crate::meeting::speakers) floor_holder: Option<ParticipantKey>,
 }
 
 impl Drop for Seed {
@@ -63,7 +63,7 @@ pub(super) fn count_candidate_windows(entries: &[TranscriptEntry]) -> usize {
 }
 
 /// Extracts purity-verified [`Seed`]s from `<meeting>/system.wav`.
-pub(super) fn extract_seeds(
+pub(in crate::meeting::speakers) fn extract_seeds(
     entries: &[TranscriptEntry],
     floor_holds: &[SoloFloorHold],
     embedder: &CampPlus,

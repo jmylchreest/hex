@@ -423,6 +423,7 @@ pub(crate) fn apply(settings: &LabsSettings) {
     crate::shortcut_pause::reconcile(pause_menu());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
+    crate::meeting::voices::reconcile(voice_recognition());
     #[cfg(target_os = "macos")]
     {
         crate::dictation::audio::notify_policy_changed();
@@ -775,6 +776,24 @@ mod tests {
         assert_eq!(Feature::from_name("speaker-diarization"), Some(feature));
         assert_eq!(
             Feature::for_settings_key("labs.speaker_diarization"),
+            Some(feature)
+        );
+    }
+    #[test]
+    fn voice_recognition_is_a_meetings_lab_for_everyone_on_every_os_off_by_default() {
+        let feature = Feature::VoiceRecognition;
+        assert_eq!(feature.name(), "voice-recognition");
+        assert_eq!(feature.settings_key(), "labs.voice_recognition");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261228);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(feature.title(), "Voice recognition");
+        assert_eq!(Feature::from_name("voice-recognition"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.voice_recognition"),
             Some(feature)
         );
     }
