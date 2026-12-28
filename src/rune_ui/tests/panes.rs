@@ -4774,7 +4774,13 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     assert!(rt.find("listen-0").is_some());
     tap(&mut rt, "voice-2");
     assert!(rt.find("listen-1").is_some());
-    tap(&mut rt, "review");
+    assert!(rt.find("review").is_none());
+    tap(&mut rt, "sample-more");
+    assert!(texts(&rt).iter().any(|s| s == "Move to existing voice…"));
+    rt.state.open = None;
+    refresh(&mut rt);
+    tap(&mut rt, "reject-sample");
+    assert!(rt.find("assign").is_some());
     assert!(rt.find("yes").is_some());
     voices::show_fixture(None);
     assert!(rt.find("voice-library").is_some());

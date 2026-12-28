@@ -1,5 +1,6 @@
 //! Review persistent identities without modifying the original transcript.
 use super::*;
+mod clips;
 pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit};
 
@@ -193,15 +194,19 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
             .color(p.muted());
     }
     let rev = library::revision();
-    action(
+    let playing = library::playing() == Some(index);
+    ld::quiet_action(
         p,
         &format!("listen-{index}"),
-        if library::playing() == Some(index) {
-            tr("Stop")
+        if playing {
+            &rune_theme_opencode::icons::STOP
         } else {
-            tr("Play")
+            &crate::rune_ui::controls::PLAY
         },
-        move |_| {
+        None,
+        if playing { tr("Stop") } else { tr("Play") },
+        None,
+        move |_, _| {
             if rev == library::revision()
                 && let Some(book) = library::snapshot()
                 && let Some(s) = book.samples.get(index)
@@ -211,7 +216,7 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
         },
     )
 }
-pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
+pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
     let rev = library::revision().1;
     let mut actions = Vec::new();
@@ -416,7 +421,11 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     library::change(Edit::Ignore(i), rev)
                 })),
         );
-        body = body.child(body_heading(p, "assign", tr("Compare and reassign")));
+        body = body.child(body_heading(
+            p,
+            "assign",
+            tr("Compare and move this sample"),
+        ));
         for (&other, n) in &book.names {
             let example = book
                 .samples
@@ -428,7 +437,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                 .child(play(ui, p, j))
                 .child(label(n.clone()).color(colours[&other]));
             if other != id {
-                r = r.child(action(p, "assign", tr("Assign"), move |_| {
+                r = r.child(action(p, "assign", tr("Move here"), move |_| {
                     library::change(Edit::Assign(i, other), rev)
                 }));
                 if s.candidate == Some(other) {
@@ -473,6 +482,22 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                         },
                     )),
             );
+            let origins = book
+                .samples
+                .iter()
+                .filter(|s| s.voice == id)
+                .filter_map(|s| s.previous())
+                .filter(|(_, _, merged)| *merged)
+                .map(|(from, name, _)| (from, name))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            for (from, name) in origins {
+                body = body.child(action(
+                    p,
+                    &format!("unmerge-{from}"),
+                    &tr_fill("Unmerge {}", name),
+                    move |_| library::change(Edit::Unmerge(id, from), rev),
+                ));
+            }
             if book.names.len() > 1 {
                 body = body.child(body_heading(p, "merge-title", tr("Merge this voice into")));
                 for (&other, n) in &book.names {
@@ -527,49 +552,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                     body = body.child(body_heading(p, &format!("past-{i}"), tr("Saved clips")));
                 }
             }
-            let mut r = line(&format!("sample-{i}"))
-                .child(play(ui, p, i))
-                .child(action(
-                    p,
-                    "review",
-                    if s.confirmed {
-                        tr("Change")
-                    } else {
-                        tr("Review")
-                    },
-                    move |ui| choose(ui, id, Some(i)),
-                ))
-                .child(ld::meta_text(p, &sample_info(s)));
-            if s.confirmed {
-                r = r.child(
-                    text(tr("Confirmed"))
-                        .key("confirmed")
-                        .font(p.k.ty.small)
-                        .color(p.muted()),
-                );
-            } else {
-                r = r.child(action(p, "confirm-sample", tr("Confirm"), move |_| {
-                    library::change(Edit::Assign(i, id), rev)
-                }));
-            }
-            if let Some(suggestion) = s.suggestion.clone() {
-                r = r.child(action(p, "suggestion", &suggestion.clone(), move |_| {
-                    library::change(Edit::Rename(id, suggestion.clone()), rev)
-                }));
-            }
-            let mut block = col().key(format!("block-{i}")).gap(6.).child(r);
-            if let Some(m) = ui.meetings.meeting(&s.meeting)
-                && let Some(words) = excerpt(m, s)
-            {
-                block = block.child(
-                    text(words)
-                        .font(p.k.ty.body)
-                        .color(p.text())
-                        .wrap()
-                        .key("preview"),
-                );
-            }
-            body = body.child(block);
+            body = body.child(clips::card(ui, p, layer, i, s, rev));
         }
         if rows.len() > offset + 20 {
             body = body.child(action(p, "more", tr("Next"), move |ui| {

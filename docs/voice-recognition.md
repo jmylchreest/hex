@@ -33,12 +33,16 @@ Previously collected samples remain until forgotten or the library is deleted.
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
 2. Play an excerpt and use **Manage → Rename**, or select the name suggested from the
    original transcript. Renaming affects the whole voice.
-3. Select **Confirm** beside a correct sample. Choose **Review** or **Change**
-   to compare it with another example, assign it to another voice, split it
-   into a new voice, or ignore overlapping speech. Playing a different clip
-   stops the previous one.
-4. Use **Manage** to merge duplicate voices only after listening to both. A merge moves all
-   samples to the destination nickname. There is no one-click undo.
+3. Play a sample and select **✓** to confirm the speaker. Select **×** to
+   compare voices and choose a correction. Opening the picker leaves the
+   sample unchanged. The **…** menu moves a single sample to a new or existing
+   voice. **Move back** restores its previous assignment.
+4. Under **Manage**, merge duplicate voices after listening to both. In the
+   destination profile, **Manage → Unmerge** restores samples still in that
+   merge and leaves later moves alone. For nested merges, undo the latest
+   merge first. Only moves and merges made with this version or later have
+   history. History is stored in the encrypted library and contains no extra
+   audio. Undo cannot recover expired or deleted clips.
 5. Search Meetings for a nickname to find labelled turns.
 
 Hex uses clear segments of 1.5 to 4 seconds for automatic matching. On the

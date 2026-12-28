@@ -1,0 +1,122 @@
+//! Keep the common listening decisions on the clip. Changes affecting a
+//! whole profile stay in Manage.
+use super::*;
+
+pub(super) fn card(
+    ui: &Ui,
+    p: Paint,
+    layer: &mut Vec<El>,
+    i: usize,
+    s: &library::Sample,
+    rev: u64,
+) -> El {
+    let id = s.voice;
+    let active = library::playing() == Some(i);
+    let mut controls = row()
+        .key("controls")
+        .center_y()
+        .gap(4.)
+        .child(play(ui, p, i))
+        .child(
+            text(sample_info(s))
+                .key("range")
+                .font(p.tabular(p.meta()))
+                .color(p.muted())
+                .grow(1.)
+                .shrink()
+                .wrap(),
+        );
+    controls = if s.confirmed {
+        controls.child(
+            rune::icon(p.k.glyph.check_small, 16.)
+                .key("confirmed")
+                .color(p.success())
+                .label(tr("Confirmed")),
+        )
+    } else {
+        controls.child(ld::quiet_action(
+            p,
+            "confirm-sample",
+            p.k.glyph.check_small,
+            None,
+            tr("Confirm speaker"),
+            None,
+            move |_, _| library::change(Edit::Assign(i, id), rev),
+        ))
+    };
+    controls = controls.child(ld::quiet_action(
+        p,
+        "reject-sample",
+        p.k.glyph.close,
+        None,
+        tr("Wrong speaker? Reassign this sample"),
+        None,
+        move |ui, _| choose(ui, id, Some(i)),
+    ));
+    let key = Menu::VoiceSample(i, rev);
+    let open = ui.open == Some(key);
+    let trigger = ld::quiet_action(
+        p,
+        "sample-more",
+        &MORE_ICON,
+        None,
+        tr("More sample actions"),
+        Some(open),
+        move |ui, _| ui.open = (!open).then_some(key),
+    );
+    let mut menu = KitMenu::new(format!("voice-actions-{i}"))
+        .placement(Placement::BottomEnd)
+        .gutter(4.)
+        .min_width(200.)
+        .open(open)
+        .on_close(|ui: &mut Ui| ui.open = None)
+        .item(
+            MenuItem::new(tr("Move to existing voice…")).on_select(move |ui: &mut Ui| {
+                ui.open = None;
+                choose(ui, id, Some(i));
+            }),
+        )
+        .item(
+            MenuItem::new(tr("Move to new voice")).on_select(move |ui: &mut Ui| {
+                ui.open = None;
+                library::change(Edit::Separate(i), rev)
+            }),
+        );
+    if let Some((_, name, _)) = s.previous() {
+        menu = menu.item(MenuItem::new(tr_fill("Move back to {}", name)).on_select(
+            move |ui: &mut Ui| {
+                ui.open = None;
+                library::change(Edit::Restore(i), rev)
+            },
+        ));
+    }
+    if let Some(name) = s.suggestion.clone() {
+        menu = menu.item(
+            MenuItem::new(tr_fill("Rename voice to {}", &name)).on_select(move |ui: &mut Ui| {
+                ui.open = None;
+                library::change(Edit::Rename(id, name.clone()), rev)
+            }),
+        );
+    }
+    controls = controls.child(menu.trigger(trigger).build(p.k, layer));
+    let mut block = crate::rune_ui::controls::card_surface(p, &format!("block-{i}"))
+        .px(12.)
+        .py(8.)
+        .gap(6.)
+        .child(controls);
+    if active {
+        block = block.border(p.hair, p.accent());
+    }
+    if let Some(m) = ui.meetings.meeting(&s.meeting)
+        && let Some(words) = excerpt(m, s)
+    {
+        block = block.child(
+            text(words)
+                .font(p.k.ty.body)
+                .color(p.text())
+                .wrap()
+                .key("preview"),
+        );
+    }
+    block
+}

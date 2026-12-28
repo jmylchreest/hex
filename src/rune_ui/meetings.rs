@@ -599,7 +599,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     }
     let action = recording_action(ui, p);
     if voices::on(ui) && ui.meetings.view == View::Voices {
-        return voices::pane(ui, p);
+        return voices::pane(ui, p, layer);
     }
     let (mut actions, body) = recordings(ui, p, layer, action);
     actions.extend(voices::header(ui, p));

@@ -37,8 +37,38 @@ pub struct Sample {
     vector: Vec<f32>,
     clip: Vec<i16>,
     pub candidate: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<Origin>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Origin {
+    voice: u64,
+    name: String,
+    confirmed: bool,
+    merged: bool,
 }
 impl Sample {
+    pub fn previous(&self) -> Option<(u64, &str, bool)> {
+        self.history
+            .last()
+            .map(|h| (h.voice, h.name.as_str(), h.merged))
+    }
+    fn remember(&mut self, name: &str, merged: bool) {
+        self.history.push(Origin {
+            voice: self.voice,
+            name: name.into(),
+            confirmed: self.confirmed,
+            merged,
+        });
+    }
+    fn restore(&mut self, names: &mut BTreeMap<u64, String>) {
+        if let Some(h) = self.history.pop() {
+            names.entry(h.voice).or_insert(h.name);
+            self.voice = h.voice;
+            self.confirmed = h.confirmed;
+            self.candidate = None;
+        }
+    }
     pub fn saved(&self) -> bool {
         !self.clip.is_empty()
     }
@@ -67,6 +97,8 @@ pub enum Edit {
     Assign(usize, u64),
     Separate(usize),
     Merge(u64, u64),
+    Restore(usize),
+    Unmerge(u64, u64),
     Ignore(usize),
     Forget(u64),
     Clips(bool),
@@ -198,6 +230,9 @@ impl Book {
             }
             Edit::Assign(i, id) if self.names.contains_key(&id) => {
                 if let Some(s) = self.samples.get_mut(i) {
+                    if s.voice != id {
+                        s.remember(&self.names[&s.voice], false);
+                    }
                     s.voice = id;
                     s.confirmed = true;
                     s.candidate = None;
@@ -207,9 +242,12 @@ impl Book {
                 let id = self.create();
                 self.edit(Edit::Assign(i, id));
             }
-            Edit::Merge(from, to) if self.names.contains_key(&to) => {
+            Edit::Merge(from, to)
+                if from != to && self.names.contains_key(&from) && self.names.contains_key(&to) =>
+            {
                 for s in &mut self.samples {
                     if s.voice == from {
+                        s.remember(&self.names[&from], true);
                         s.voice = to;
                         s.candidate = None;
                     }
@@ -218,7 +256,24 @@ impl Book {
                     }
                 }
             }
-            Edit::Forget(id) => self.samples.retain(|s| s.voice != id),
+            Edit::Restore(i) if i < self.samples.len() => self.samples[i].restore(&mut self.names),
+            Edit::Unmerge(to, from) => {
+                // Only restore clips still in this merge. Later moves take precedence.
+                for s in &mut self.samples {
+                    if s.voice == to
+                        && s.previous()
+                            .is_some_and(|(v, _, merged)| merged && v == from)
+                    {
+                        s.restore(&mut self.names);
+                    }
+                }
+            }
+            Edit::Forget(id) => {
+                self.samples.retain(|s| s.voice != id);
+                for s in &mut self.samples {
+                    s.history.retain(|h| h.voice != id);
+                }
+            }
             Edit::Ignore(i) if i < self.samples.len() => {
                 self.samples.remove(i);
             }
@@ -615,6 +670,7 @@ fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], micro
             vector,
             clip,
             candidate,
+            history: Vec::new(),
         });
     }
     if enabled(microphone) {
@@ -690,6 +746,7 @@ pub(crate) fn review_fixture() -> Book {
             vector,
             clip: vec![1],
             candidate: None,
+            history: Vec::new(),
         });
     }
     b
@@ -728,6 +785,27 @@ mod tests {
         assert!(b.processed("example", true));
     }
     #[test]
+    fn merge_can_be_undone_after_reload_without_moving_later_corrections() {
+        let mut b = review_fixture();
+        b.samples[0].confirmed = true;
+        b.samples.push(b.samples[0].clone());
+        b.edit(Edit::Merge(1, 2));
+        assert_eq!(b.names.len(), 1);
+        let mut b: Book = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        b.edit(Edit::Separate(2));
+        b.edit(Edit::Unmerge(2, 1));
+        assert_eq!(b.names[&1], "Violet Fox");
+        assert!(b.samples[0].confirmed);
+        assert_eq!(
+            b.samples.iter().map(|s| s.voice).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        b.edit(Edit::Restore(2));
+        assert_eq!(b.samples[2].voice, 2);
+        b.edit(Edit::Restore(2));
+        assert_eq!(b.samples[2].voice, 1);
+    }
+    #[test]
     fn matching_and_corrections() {
         let mut b = Book::default();
         for v in [vec![1., 0.], vec![0., 1.]] {
@@ -744,6 +822,7 @@ mod tests {
                 vector: v,
                 clip: vec![1],
                 candidate: None,
+                history: Vec::new(),
             });
         }
         assert_eq!(b.names[&1], "Violet Fox");
