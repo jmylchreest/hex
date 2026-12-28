@@ -5,7 +5,7 @@ mod field;
 mod manage;
 mod quality;
 pub(super) mod speakers;
-use crate::meeting::voices::{self as library, Edit};
+use crate::meeting::voices::{self as library, Edit, MoveTo};
 
 #[derive(Default)]
 pub(super) struct Review {
@@ -16,6 +16,7 @@ pub(super) struct Review {
     hue: Option<u16>,
     save_state: (bool, bool),
     selected: Option<usize>,
+    moving: Option<(library::Confirmation, MoveTo)>,
     confirm: bool,
     deleting: Option<(usize, u64)>,
     details: bool,
@@ -54,6 +55,17 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
     let saving = (library::saving(), library::save_failed());
     let save_changed = state.save_state != saving;
     state.save_state = saving;
+    if let Some((clip, target)) = &state.moving {
+        if let Some(id) = library::snapshot().and_then(|b| clip.destination(&b, *target)) {
+            state.voice = Some(id);
+            state.offset = 0;
+            state.history_offset = 0;
+            state.history = true;
+            state.moving = None;
+        } else if !saving.0 {
+            state.moving = None;
+        }
+    }
     if saving.1 {
         state.hue = None;
     }
@@ -208,6 +220,27 @@ pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
     } else {
         None
     }
+}
+fn move_sample(ui: &mut Ui, i: usize, rev: u64, target: MoveTo) {
+    let Some(book) = library::snapshot() else {
+        return;
+    };
+    let Some(sample) = book
+        .samples
+        .get(i)
+        .filter(|_| library::revision() == (true, rev))
+    else {
+        return;
+    };
+    let clip = library::Confirmation::new(sample);
+    ui.meetings.voices.selected = None;
+    ui.meetings.voices.moving = Some((clip.clone(), target));
+    let wake = ui.modes.waker.clone();
+    library::move_sample(clip, target, move || {
+        if let Some(w) = &wake {
+            w()
+        }
+    });
 }
 fn confirm(ui: &mut Ui, clip: library::Confirmation) {
     let wake = ui.modes.waker.clone();
@@ -484,8 +517,8 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 .child(action(p, "yes", tr("Confirm"), move |ui| {
                     confirm(ui, clip.clone())
                 }))
-                .child(action(p, "new", tr("New voice"), move |_| {
-                    library::change(Edit::Separate(i), rev)
+                .child(action(p, "new", tr("New voice"), move |ui| {
+                    move_sample(ui, i, rev, MoveTo::New)
                 })),
         );
         body = body.child(body_heading(
@@ -504,8 +537,8 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 .child(play(ui, p, j))
                 .child(label(n.clone()).color(colours[&other]));
             if other != id {
-                r = r.child(action(p, "assign", tr("Move here"), move |_| {
-                    library::change(Edit::Assign(i, other), rev)
+                r = r.child(action(p, "assign", tr("Move here"), move |ui| {
+                    move_sample(ui, i, rev, MoveTo::Existing(other))
                 }));
                 if s.candidate == Some(other) {
                     r = r.child(text(tr("Suggested")).key("hint"));

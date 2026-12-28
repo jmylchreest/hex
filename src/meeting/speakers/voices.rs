@@ -22,7 +22,8 @@ mod discovery;
 mod profiles;
 mod quality;
 pub use profiles::{
-    Confirmation, confirm, delete_sample, pending_indices, save_failed, save_profile, saving,
+    Confirmation, MoveTo, confirm, delete_sample, move_sample, pending_indices, save_failed,
+    save_profile, saving,
 };
 pub use quality::Quality;
 mod store;
@@ -238,7 +239,12 @@ impl Book {
         }
     }
     fn edit(&mut self, edit: Edit) {
-        let feedback = matches!(edit, Edit::Assign(..));
+        let feedback = matches!(edit, Edit::Assign(..) | Edit::Separate(_));
+        self.apply_edit(edit);
+        self.finish_edit(feedback);
+    }
+    // The save queue applies all moves before reconsidering provisional matches.
+    fn apply_edit(&mut self, edit: Edit) {
         match edit {
             Edit::Colour(id, value) if self.names.contains_key(&id) => {
                 if let Some(hue) = value {
@@ -265,7 +271,7 @@ impl Book {
             }
             Edit::Separate(i) if i < self.samples.len() => {
                 let id = self.create();
-                self.edit(Edit::Assign(i, id));
+                self.apply_edit(Edit::Assign(i, id));
             }
             Edit::Merge(from, to)
                 if from != to && self.names.contains_key(&from) && self.names.contains_key(&to) =>
@@ -316,9 +322,8 @@ impl Book {
                     }
                 }
             }
-            _ => return,
+            _ => (),
         }
-        self.finish_edit(feedback);
     }
     fn finish_edit(&mut self, feedback: bool) {
         if feedback {

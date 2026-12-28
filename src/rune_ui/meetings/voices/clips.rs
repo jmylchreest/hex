@@ -75,14 +75,14 @@ pub(super) fn card(
         .item(
             MenuItem::new(tr("Move to new voice")).on_select(move |ui: &mut Ui| {
                 ui.open = None;
-                library::change(Edit::Separate(i), rev)
+                move_sample(ui, i, rev, MoveTo::New)
             }),
         );
-    if let Some((_, name, _)) = s.previous() {
+    if let Some((previous, name, _)) = s.previous() {
         menu = menu.item(MenuItem::new(tr_fill("Move back to {}", name)).on_select(
             move |ui: &mut Ui| {
                 ui.open = None;
-                library::change(Edit::Restore(i), rev)
+                move_sample(ui, i, rev, MoveTo::Previous(previous))
             },
         ));
     }

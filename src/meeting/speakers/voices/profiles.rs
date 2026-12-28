@@ -85,16 +85,41 @@ impl Confirmation {
             voice: s.voice,
         }
     }
+    pub fn destination(&self, book: &Book, target: MoveTo) -> Option<u64> {
+        if book.names.contains_key(&self.voice) {
+            return None;
+        }
+        book.samples
+            .iter()
+            .find(|s| {
+                self.same_window(s)
+                    && match target {
+                        MoveTo::New => s.previous().is_some_and(|(id, _, _)| id == self.voice),
+                        MoveTo::Existing(id) | MoveTo::Previous(id) => s.voice == id,
+                    }
+            })
+            .map(|s| s.voice)
+    }
     fn matches(&self, s: &Sample) -> bool {
+        self.voice == s.voice && self.same_window(s)
+    }
+    fn same_window(&self, s: &Sample) -> bool {
         self.meeting == s.meeting
             && self.microphone == s.microphone
             && self.start == s.start
             && self.end == s.end
-            && self.voice == s.voice
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum MoveTo {
+    New,
+    Existing(u64),
+    Previous(u64),
+}
+
 enum Action {
+    Move(Confirmation, MoveTo),
     Profile(Edit),
     Confirm(Confirmation),
     Delete(Confirmation, bool),
@@ -119,6 +144,9 @@ pub fn confirm(clip: Confirmation, wake: impl Fn() + Send + 'static) {
     if CONFIRMING.lock().unwrap().insert(clip.clone()) {
         enqueue(Action::Confirm(clip), Box::new(wake));
     }
+}
+pub fn move_sample(clip: Confirmation, target: MoveTo, wake: impl Fn() + Send + 'static) {
+    enqueue(Action::Move(clip, target), Box::new(wake));
 }
 pub fn delete_sample(i: usize, rev: u64, wake: impl Fn() + Send + 'static) {
     if let Some(book) = snapshot()
@@ -190,6 +218,28 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
             Action::Profile(Edit::Colour(id, hue)) if updated.names.contains_key(id) => {
                 updated.edit(Edit::Colour(*id, *hue));
             }
+            Action::Move(c, target) => {
+                let Some(i) = updated.samples.iter().position(|s| c.matches(s)) else {
+                    continue;
+                };
+                let edit = match *target {
+                    MoveTo::New => Edit::Separate(i),
+                    MoveTo::Existing(id) if id != c.voice && updated.names.contains_key(&id) => {
+                        Edit::Assign(i, id)
+                    }
+                    MoveTo::Previous(id)
+                        if updated.samples[i]
+                            .previous()
+                            .is_some_and(|(v, _, _)| v == id) =>
+                    {
+                        Edit::Restore(i)
+                    }
+                    _ => continue,
+                };
+                labels |= !c.microphone;
+                feedback |= !matches!(edit, Edit::Restore(_));
+                updated.apply_edit(edit);
+            }
             Action::Delete(c, confirmed) => {
                 let Some(i) = updated
                     .samples
@@ -217,10 +267,38 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
         }
         changed = true;
     }
-    if feedback {
-        updated.finish_edit(true);
+    if feedback || batch.iter().any(|(a, _)| matches!(a, Action::Move(..))) {
+        updated.finish_edit(feedback);
+        updated.allocate_colours();
     }
     changed.then_some((updated, labels))
+}
+
+fn prepare_samples(old: &Book, updated: &mut Book) {
+    if updated.clips {
+        // Queue edits preserve order. Walk past deleted samples without
+        // mistaking every subsequent sample for a change of speaker.
+        let mut affected = BTreeSet::new();
+        let mut remaining = updated.samples.iter().peekable();
+        for before in &old.samples {
+            if let Some(after) = remaining.next_if(|s| {
+                s.meeting == before.meeting
+                    && s.microphone == before.microphone
+                    && s.start == before.start
+                    && s.end == before.end
+            }) {
+                if before.voice != after.voice {
+                    affected.extend([before.voice, after.voice]);
+                }
+            } else {
+                affected.insert(before.voice);
+            }
+        }
+        if !affected.is_empty() {
+            updated.refresh_clips(Some(&affected));
+        }
+    }
+    updated.assess();
 }
 
 fn apply(batch: &[Request]) {
@@ -231,32 +309,16 @@ fn apply(batch: &[Request]) {
     let Some((mut updated, labels)) = update(&old, batch) else {
         return;
     };
-    let deleted = updated.samples.len() != old.samples.len();
-    let feedback = batch.iter().any(|(a, _)| matches!(a, Action::Confirm(_)));
-    if deleted {
-        *PREVIEW.lock().unwrap() = None;
-        if updated.clips {
-            let affected = batch
-                .iter()
-                .filter_map(|(a, _)| match a {
-                    Action::Delete(c, _) => Some(c.voice),
-                    _ => None,
-                })
-                .collect();
-            updated.refresh_clips((!feedback).then_some(&affected));
+    if batch.iter().any(|(a, _)| {
+        matches!(
+            a,
+            Action::Move(..) | Action::Confirm(_) | Action::Delete(..)
+        )
+    }) {
+        if updated.samples.len() != old.samples.len() {
+            *PREVIEW.lock().unwrap() = None;
         }
-    } else if updated.clips
-        && feedback
-        && updated
-            .samples
-            .iter()
-            .zip(&old.samples)
-            .any(|(a, b)| a.voice != b.voice)
-    {
-        updated.refresh_clips(None);
-    }
-    if deleted || feedback {
-        updated.assess();
+        prepare_samples(&old, &mut updated);
     }
     let updated = Arc::new(updated);
     *BOOK.lock().unwrap() = Some(updated.clone());
@@ -341,4 +403,57 @@ fn queued_deletion_follows_the_sample_and_removes_empty_profiles() {
     let (kept, _) = update(&b, &batch).unwrap();
     assert_eq!(kept.samples.len(), 1);
     assert!(kept.samples[0].confirmed);
+}
+
+#[test]
+fn moving_the_last_sample_publishes_the_destination_and_can_be_undone() {
+    let mut b = review_fixture();
+    b.clips = true;
+    b.allocate_colours();
+    for s in &mut b.samples {
+        s.clip = vec![100; 48000];
+    }
+    let source = Confirmation::new(&b.samples[1]);
+    let batch: Vec<Request> = vec![(Action::Move(source.clone(), MoveTo::New), Box::new(|| {}))];
+    let start = Instant::now();
+    let (mut moved, labels) = update(&b, &batch).unwrap();
+    prepare_samples(&b, &mut moved);
+    eprintln!("METRIC last_sample_ready_before_save={:?}", start.elapsed());
+    assert!(!labels);
+    assert_eq!(source.destination(&moved, MoveTo::New), Some(3));
+    assert_eq!(moved.quality[&3].samples, 1);
+    assert!(moved.automatic.contains_key(&3));
+    assert!(!moved.names.contains_key(&2));
+    assert_eq!(moved.samples[1].clip, b.samples[1].clip);
+    let undo: Vec<Request> = vec![(
+        Action::Move(Confirmation::new(&moved.samples[1]), MoveTo::Previous(2)),
+        Box::new(|| {}),
+    )];
+    let (restored, _) = update(&moved, &undo).unwrap();
+    assert_eq!(restored.names, b.names);
+    assert!(!restored.samples[1].confirmed);
+}
+
+#[test]
+fn queued_reassignment_survives_a_shifted_index_and_checks_the_target() {
+    let mut b = review_fixture();
+    b.samples[1].microphone = false;
+    let mut extra = b.samples[0].clone();
+    extra.start = 0;
+    let deleted = Confirmation::new(&extra);
+    b.samples.insert(0, extra);
+    let clip = Confirmation::new(&b.samples[2]);
+    let batch: Vec<Request> = vec![
+        (Action::Delete(deleted, false), Box::new(|| {})),
+        (
+            Action::Move(clip.clone(), MoveTo::Existing(1)),
+            Box::new(|| {}),
+        ),
+    ];
+    let (moved, labels) = update(&b, &batch).unwrap();
+    assert!(labels && moved.samples[1].confirmed);
+    assert_eq!(clip.destination(&moved, MoveTo::Existing(1)), Some(1));
+    assert!(update(&moved, &batch).is_none());
+    b.edit(Edit::Forget(1));
+    assert!(update(&b, &batch).is_none());
 }

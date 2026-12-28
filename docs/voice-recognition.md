@@ -41,7 +41,8 @@ Previously collected samples remain until forgotten or the library is deleted.
    to **History** below the review queue. Expand it to replay or correct a
    sample. The dots behind the controls follow the audio during playback.
    Choose **… → Reassign…** to listen to other voices and move one sample. **Move back** restores its
-   previous assignment. Choose **… → Delete fingerprint…** to
+   previous assignment. When a move empties a voice, Hex selects the
+   destination and expands History. Choose **… → Delete fingerprint…** to
    remove one fingerprint and its saved clip after confirmation. Deleting
    the last sample removes that profile. The meeting recording stays intact.
 4. Under **Manage**, use Play beside a possible match to hear an available
@@ -109,8 +110,8 @@ be restored from its file alone.
 
 Hex reads existing libraries and stores clips as lossless 16-bit PCM inside
 the encrypted file on the next save. Older builds cannot read the compact
-format. A save still rewrites the whole file. Confirmations, deletions,
-renames and colour changes can share a write when queued together.
+format. A save still rewrites the whole file. Confirmations, moves,
+deletions, renames and colour changes can share a write when queued together.
 
 **Meetings → Settings → Keep voice clips** is off by default. Playback uses the recording while available.
 Opting into clips saves up to three excerpts per voice separately from meeting
