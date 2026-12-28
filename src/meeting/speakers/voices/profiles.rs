@@ -58,6 +58,37 @@ fn next_hue(name: &str, separation: &[u16; 360]) -> u16 {
         .unwrap_or(preferred)
 }
 
+// Hide snapshots immediately on disable. Accepted edits finish in order,
+// then the same writer drops the book before another session can load.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+static ERASE: AtomicBool = AtomicBool::new(false);
+pub(super) static SESSION: AtomicU64 = AtomicU64::new(0);
+pub(super) fn closing() -> bool {
+    CLOSING.load(Ordering::Acquire)
+}
+pub fn flush_edits() {
+    while saving() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+pub fn clear() {
+    close(true);
+}
+pub(super) fn close(erase: bool) {
+    let _queue = REQUESTS.lock().unwrap();
+    SESSION.fetch_add(1, Ordering::AcqRel);
+    if !erase && !saving() && BOOK.lock().unwrap().is_none() && !busy() && WRITER.try_lock().is_ok()
+    {
+        return;
+    }
+    if erase {
+        ERASE.store(true, Ordering::Release);
+    }
+    CLOSING.store(true, Ordering::Release);
+    if !SAVING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(drain);
+    }
+}
 static SAVING: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 pub fn saving() -> bool {
@@ -141,32 +172,42 @@ pub fn pending_indices(book: &Book) -> BTreeSet<usize> {
 }
 
 pub fn confirm(clip: Confirmation, wake: impl Fn() + Send + 'static) {
-    if CONFIRMING.lock().unwrap().insert(clip.clone()) {
+    let inserted = CONFIRMING.lock().unwrap().insert(clip.clone());
+    if inserted {
         enqueue(Action::Confirm(clip), Box::new(wake));
     }
 }
 pub fn move_sample(clip: Confirmation, target: MoveTo, wake: impl Fn() + Send + 'static) {
     enqueue(Action::Move(clip, target), Box::new(wake));
 }
-pub fn delete_sample(i: usize, rev: u64, wake: impl Fn() + Send + 'static) {
-    if let Some(book) = snapshot()
-        && revision() == (true, rev)
-        && let Some(s) = book.samples.get(i)
-    {
-        enqueue(
-            Action::Delete(Confirmation::new(s), s.confirmed),
-            Box::new(wake),
-        );
-    }
+pub fn delete_sample(clip: Confirmation, confirmed: bool, wake: impl Fn() + Send + 'static) {
+    enqueue(Action::Delete(clip, confirmed), Box::new(wake));
 }
 pub fn save_profile(edit: Edit, wake: impl Fn() + Send + 'static) {
-    if matches!(edit, Edit::Colour(..) | Edit::Rename(..)) {
+    if matches!(
+        edit,
+        Edit::Colour(..)
+            | Edit::Rename(..)
+            | Edit::Merge(..)
+            | Edit::Unmerge(..)
+            | Edit::Clips(_)
+            | Edit::Forget(_)
+    ) {
         enqueue(Action::Profile(edit), Box::new(wake));
     }
 }
 
 fn enqueue(action: Action, wake: Box<dyn Fn() + Send>) {
     let mut queue = REQUESTS.lock().unwrap();
+    if closing() || !crate::labs::voice_recognition() || crate::desktop::process_exit::quitting() {
+        if let Action::Confirm(c) = action {
+            CONFIRMING.lock().unwrap().remove(&c);
+        }
+        FAILED.store(true, Ordering::Release);
+        drop(queue);
+        wake();
+        return;
+    }
     queue.push((action, wake));
     if SAVING.swap(true, Ordering::AcqRel) {
         return;
@@ -178,21 +219,34 @@ fn enqueue(action: Action, wake: Box<dyn Fn() + Send>) {
 fn drain() {
     loop {
         let batch = std::mem::take(&mut *REQUESTS.lock().unwrap());
-        apply(&batch);
+        if !batch.is_empty() {
+            apply(&batch);
+        }
         for (action, _) in &batch {
             if let Action::Confirm(c) = action {
                 CONFIRMING.lock().unwrap().remove(c);
             }
         }
-        let done = {
-            let queue = REQUESTS.lock().unwrap();
-            if queue.is_empty() {
-                SAVING.store(false, Ordering::Release);
-                true
-            } else {
-                false
+        let mut queue = REQUESTS.lock().unwrap();
+        if queue.is_empty() && closing() {
+            drop(queue);
+            let _lock = WRITER.lock().unwrap();
+            let erase = ERASE.swap(false, Ordering::AcqRel);
+            let failed = erase && store::erase().is_err();
+            publish(None);
+            if failed {
+                ERROR.store(true, Ordering::Release);
             }
-        };
+            queue = REQUESTS.lock().unwrap();
+            if !ERASE.load(Ordering::Acquire) {
+                CLOSING.store(false, Ordering::Release);
+            }
+        }
+        let done = queue.is_empty() && !closing();
+        if done {
+            SAVING.store(false, Ordering::Release);
+        }
+        drop(queue);
         for (_, wake) in batch {
             wake();
         }
@@ -217,6 +271,27 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
             }
             Action::Profile(Edit::Colour(id, hue)) if updated.names.contains_key(id) => {
                 updated.edit(Edit::Colour(*id, *hue));
+            }
+            Action::Profile(Edit::Forget(id)) if updated.names.contains_key(id) => {
+                updated.edit(Edit::Forget(*id));
+            }
+            Action::Profile(Edit::Merge(from, to))
+                if from != to
+                    && updated.names.contains_key(from)
+                    && updated.names.contains_key(to) =>
+            {
+                updated.edit(Edit::Merge(*from, *to));
+                labels = true;
+            }
+            Action::Profile(Edit::Unmerge(to, from)) if updated.names.contains_key(to) => {
+                updated.edit(Edit::Unmerge(*to, *from));
+                labels = true;
+            }
+            Action::Profile(Edit::Clips(on)) => {
+                updated.edit(Edit::Clips(*on));
+                if *on {
+                    updated.refresh_clips(None);
+                }
             }
             Action::Move(c, target) => {
                 let Some(i) = updated.samples.iter().position(|s| c.matches(s)) else {
@@ -303,22 +378,42 @@ fn prepare_samples(old: &Book, updated: &mut Book) {
 
 fn apply(batch: &[Request]) {
     let _lock = WRITER.lock().unwrap();
-    let Some(old) = snapshot().filter(|_| crate::labs::voice_recognition()) else {
+    let Some(old) = BOOK.lock().unwrap().clone() else {
+        FAILED.store(true, Ordering::Release);
         return;
     };
     let Some((mut updated, labels)) = update(&old, batch) else {
+        FAILED.store(true, Ordering::Release);
         return;
     };
     if batch.iter().any(|(a, _)| {
         matches!(
             a,
-            Action::Move(..) | Action::Confirm(_) | Action::Delete(..)
+            Action::Move(..)
+                | Action::Confirm(_)
+                | Action::Delete(..)
+                | Action::Profile(
+                    Edit::Merge(..) | Edit::Unmerge(..) | Edit::Forget(_) | Edit::Clips(_)
+                )
         )
     }) {
         if updated.samples.len() != old.samples.len() {
             *PREVIEW.lock().unwrap() = None;
         }
         prepare_samples(&old, &mut updated);
+    }
+    if !confirmed::failed() {
+        updated.pending_labels.clear();
+    }
+    if labels {
+        let forgotten = batch
+            .iter()
+            .filter_map(|(a, _)| match a {
+                Action::Profile(Edit::Forget(id)) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        confirmed::stage(&old, &mut updated, &forgotten);
     }
     let updated = Arc::new(updated);
     *BOOK.lock().unwrap() = Some(updated.clone());
@@ -327,14 +422,11 @@ fn apply(batch: &[Request]) {
         wake();
     }
     if store::save(&updated).is_err() {
-        if crate::labs::voice_recognition() {
-            *BOOK.lock().unwrap() = Some(old);
-            REV.fetch_add(1, Ordering::Release);
-            FAILED.store(true, Ordering::Release);
-        }
-    } else if labels && crate::labs::voice_recognition() && confirmed::sync(&old, &updated).is_err()
-    {
-        ERROR.store(true, Ordering::Relaxed);
+        *BOOK.lock().unwrap() = Some(old);
+        REV.fetch_add(1, Ordering::Release);
+        FAILED.store(true, Ordering::Release);
+    } else {
+        confirmed::recover(&updated);
     }
 }
 
@@ -456,4 +548,33 @@ fn queued_reassignment_survives_a_shifted_index_and_checks_the_target() {
     assert!(update(&moved, &batch).is_none());
     b.edit(Edit::Forget(1));
     assert!(update(&b, &batch).is_none());
+}
+
+#[test]
+fn retention_and_forget_apply_to_the_latest_book() {
+    let mut b = review_fixture();
+    b.clips = true;
+    let mut indexed = b.samples[1].clone();
+    indexed.start = 6000;
+    b.samples.push(indexed);
+    let batch: Vec<Request> = vec![
+        (Action::Profile(Edit::Forget(1)), Box::new(|| {})),
+        (Action::Profile(Edit::Clips(false)), Box::new(|| {})),
+    ];
+    let (saved, _) = update(&b, &batch).unwrap();
+    assert!(!saved.clips && saved.samples.iter().all(|s| s.voice == 2 && !s.saved()));
+    assert_eq!(saved.samples.len(), 2);
+}
+
+#[test]
+fn closing_hides_the_library_before_the_writer_finishes() {
+    let writer = WRITER.lock().unwrap();
+    publish(Some(review_fixture()));
+    let generation = SESSION.load(Ordering::Acquire);
+    close(false);
+    assert!(snapshot().is_none() && saving());
+    assert_ne!(SESSION.load(Ordering::Acquire), generation);
+    drop(writer);
+    flush_edits();
+    assert!(snapshot().is_none() && !closing());
 }

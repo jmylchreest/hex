@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   pkg-config,
+  dbus,
   cmake,
   python3,
   shaderc,
@@ -46,6 +47,7 @@ let
       vulkan-loader
       openblas
       alsa-lib
+      dbus
       wayland
       libxkbcommon
       fontconfig
@@ -250,6 +252,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     spirv-headers
     openblas
     alsa-lib
+    dbus
     openssl
     libxkbcommon
     wayland

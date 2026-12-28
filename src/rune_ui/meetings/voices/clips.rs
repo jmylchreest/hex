@@ -123,6 +123,8 @@ pub(super) fn card(
         .gap(6.)
         .child(controls);
     if ui.meetings.voices.deleting == Some((i, rev)) {
+        let clip = library::Confirmation::new(s);
+        let confirmed = s.confirmed;
         let prompt = if book.quality[&id].samples <= 1
             && book.samples.iter().filter(|s| s.voice == id).count() == 1
         {
@@ -155,7 +157,7 @@ pub(super) fn card(
                         move |ui| {
                             ui.meetings.voices.deleting = None;
                             let wake = ui.modes.waker.clone();
-                            library::delete_sample(i, rev, move || {
+                            library::delete_sample(clip.clone(), confirmed, move || {
                                 if let Some(w) = &wake {
                                     w()
                                 }

@@ -134,7 +134,6 @@ impl Library {
 
 fn fingerprint(directory: &Path) -> Fingerprint {
     Fingerprint {
-        voices: crate::meeting::voices::revision(),
         files: FINGERPRINT_FILES
             .iter()
             .map(|name| {

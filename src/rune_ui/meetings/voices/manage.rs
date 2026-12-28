@@ -12,6 +12,9 @@ pub(super) fn save(ui: &Ui, edit: Edit) {
 }
 
 pub(super) fn rename(ui: &mut Ui, id: u64) {
+    if !ui.meetings.voices.editing(id) {
+        return;
+    }
     let Some(name) = crate::meeting::SpeakerName::parse(&ui.meetings.voices.draft.text) else {
         return;
     };
@@ -25,7 +28,7 @@ pub(super) fn rename(ui: &mut Ui, id: u64) {
     save(ui, Edit::Rename(id, name));
 }
 
-pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book, rev: u64) -> El {
+pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book) -> El {
     let state = &ui.meetings.voices;
     let valid = crate::meeting::SpeakerName::parse(&state.draft.text).is_some();
     let edit = ld::quiet_action(
@@ -82,6 +85,13 @@ pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book, rev: u64)
         panel = panel.child(
             row()
                 .key("delete-confirm")
+                .child(
+                    text(tr("Confirmed names stay in the transcript."))
+                        .key("forget-warning")
+                        .font(p.k.ty.small)
+                        .color(p.muted())
+                        .wrap(),
+                )
                 .flex_wrap()
                 .center_y()
                 .gap(8.)
@@ -93,7 +103,10 @@ pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book, rev: u64)
                     "delete",
                     tr("Forget voice and samples"),
                     move |ui| {
-                        library::change(Edit::Forget(id), rev);
+                        if !ui.meetings.voices.editing(id) {
+                            return;
+                        }
+                        save(ui, Edit::Forget(id));
                         ui.meetings.voices = Review::default();
                     },
                 )),
@@ -145,7 +158,6 @@ pub(super) fn targets(
     p: Paint,
     id: u64,
     book: &library::Book,
-    rev: u64,
     colours: &std::collections::BTreeMap<u64, rune::Color>,
 ) -> El {
     let mut rows = crate::rune_ui::controls::card_surface(p, "merge-list")
@@ -201,7 +213,7 @@ pub(super) fn targets(
                 .child(target)
                 .child(
                     action(p, &format!("merge-{other}"), tr("Merge"), move |ui| {
-                        library::change(Edit::Merge(id, other), rev);
+                        save(ui, Edit::Merge(id, other));
                         choose(ui, other, None)
                     })
                     .label(tr_fill("Merge this voice into {}", name)),

@@ -1607,6 +1607,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(sidebar(ui, p, cx))
         .child(panel);
+    meetings::set_reduced(ui, cx.is_reduced_motion());
     explainer::sync_reduced_motion(ui, cx);
     match ui.modal {
         Some(Modal::Picker) => layer.extend(picker::modal(ui, p)),

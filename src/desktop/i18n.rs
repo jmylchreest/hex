@@ -107,6 +107,7 @@ mod unified_capture;
 mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
+mod voices;
 mod window_refresh;
 mod windows_proxy_sign_in;
 
@@ -443,6 +444,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         history_actions::TRANSLATIONS,
         start_in_menu_bar::TRANSLATIONS,
         speaker_diarization::TRANSLATIONS,
+        voices::TRANSLATIONS,
         speaker_voice_names::TRANSLATIONS,
         cleanup_language::TRANSLATIONS,
         settings::TRANSLATIONS,
@@ -791,6 +793,12 @@ mod tests {
         include_str!("../rune_ui/agent_card/tutorial.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/meetings/again.rs"),
+        include_str!("../rune_ui/meetings/voices.rs"),
+        include_str!("../rune_ui/meetings/voices/quality.rs"),
+        include_str!("../rune_ui/meetings/voices/speakers.rs"),
+        include_str!("../rune_ui/meetings/voices/manage.rs"),
+        include_str!("../rune_ui/meetings/voices/clips.rs"),
+        include_str!("../rune_ui/meetings/voices/field.rs"),
         include_str!("../rune_ui/explainer.rs"),
         include_str!("../rune_ui/fun.rs"),
         include_str!("../rune_ui/general.rs"),

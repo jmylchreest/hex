@@ -19,11 +19,14 @@ use std::{
 use zeroize::Zeroize;
 mod confirmed;
 mod discovery;
+mod indexing;
+pub use confirmed::failed as label_sync_failed;
+pub use indexing::{finished, reconcile, scan};
 mod profiles;
 mod quality;
 pub use profiles::{
-    Confirmation, MoveTo, confirm, delete_sample, move_sample, pending_indices, save_failed,
-    save_profile, saving,
+    Confirmation, MoveTo, clear, confirm, delete_sample, flush_edits, move_sample, pending_indices,
+    save_failed, save_profile, saving,
 };
 pub use quality::Quality;
 mod store;
@@ -106,6 +109,8 @@ pub struct Book {
     discovered_mic: BTreeSet<String>,
     next: u64,
     model: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending_labels: confirmed::Pending,
 }
 pub enum Edit {
     Rename(u64, String),
@@ -118,9 +123,11 @@ pub enum Edit {
     Delete(usize),
     Forget(u64),
     Clips(bool),
-    Clear,
 }
 impl Book {
+    pub fn contains_meeting(&self, id: &str) -> bool {
+        self.samples.iter().any(|s| s.meeting == id)
+    }
     fn processed(&self, id: &str, microphone: bool) -> bool {
         if microphone {
             self.discovered_mic.contains(id)
@@ -145,8 +152,8 @@ impl Book {
         self.names.insert(n, name);
         n
     }
-    // Require a clear lead against the second distinct identity. Provisional
-    // matches never become exemplars until explicitly confirmed.
+    // One strict seed can bootstrap a nickname until the user confirms it.
+    // Short review-only windows cannot seed another meeting.
     fn rank(&self, v: &[f32]) -> (Option<u64>, Option<u64>) {
         let mut scores = BTreeMap::<u64, f32>::new();
         let mut seen: BTreeSet<_> = self
@@ -228,6 +235,8 @@ impl Book {
                 continue;
             }
             if s.clip.is_empty()
+                && crate::labs::voice_recognition()
+                && !profiles::closing()
                 && let Some((pcm, true)) = audio(&s.meeting, s.microphone)
                     .and_then(|mut wav| wav.read_range_ms(s.start, s.end))
             {
@@ -350,7 +359,11 @@ pub fn revision() -> (bool, u64) {
     )
 }
 pub fn snapshot() -> Option<Arc<Book>> {
-    BOOK.lock().ok()?.clone()
+    let book = BOOK.lock().ok()?;
+    if profiles::closing() {
+        return None;
+    }
+    book.clone()
 }
 pub fn busy() -> bool {
     BUSY.load(Ordering::Relaxed)
@@ -370,7 +383,7 @@ fn publish(mut book: Option<Book>) {
 }
 fn persist(mut book: Book) {
     book.allocate_colours();
-    if !crate::labs::voice_recognition() {
+    if !crate::labs::voice_recognition() || profiles::closing() {
         return;
     }
     if store::save(&book).is_err() {
@@ -378,36 +391,6 @@ fn persist(mut book: Book) {
     } else if crate::labs::voice_recognition() {
         publish(Some(book));
     }
-}
-pub fn change(edit: Edit, expected: u64) {
-    std::thread::spawn(move || {
-        let _lock = WRITER.lock().unwrap();
-        if matches!(edit, Edit::Clear) {
-            if store::erase().is_ok() {
-                publish(None)
-            } else {
-                ERROR.store(true, Ordering::Relaxed)
-            }
-            return;
-        }
-        if revision() != (true, expected) {
-            return;
-        }
-        if let Some(book) = snapshot() {
-            let mut copy = (*book).clone();
-            let forget = matches!(edit, Edit::Forget(_));
-            copy.edit(edit);
-            if copy.clips {
-                copy.refresh_clips(None);
-            }
-            if !forget && crate::labs::voice_recognition() && confirmed::sync(&book, &copy).is_err()
-            {
-                ERROR.store(true, Ordering::Relaxed);
-                return;
-            }
-            persist(copy);
-        }
-    });
 }
 fn track(microphone: bool) -> &'static str {
     if microphone {
@@ -524,271 +507,10 @@ fn preview(sample: &Sample, index: usize, token: u64) {
         player.stop();
     }
 }
-pub fn scan(root: &Path, meetings: &[Arc<Meeting>]) {
-    if !crate::labs::voice_recognition() {
-        if snapshot().is_some() {
-            publish(None)
-        }
-        return;
-    }
-    if crate::meeting::root().ok().as_deref() != Some(root) || BUSY.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let book = snapshot();
-    let mut pending = meetings.iter().filter(|m| {
-        !m.in_progress
-            && m.status == MeetingStatus::Complete
-            && !m.entries.is_empty()
-            && [false, true].into_iter().any(|mic| {
-                enabled(mic)
-                    && book.as_ref().is_none_or(|b| !b.processed(&m.id, mic))
-                    && root.join(&m.id).join(track(mic)).is_file()
-            })
-    });
-    let next = pending.next().cloned();
-    PENDING.store(pending.count() as u64, Ordering::Relaxed);
-    if next.is_none() && book.is_some() {
-        if let Ok(_idle) = INDEXER.try_lock() {
-            report(Progress::Idle);
-        }
-        BUSY.store(false, Ordering::Release);
-        return;
-    }
-    std::thread::spawn(move || {
-        if snapshot().is_none() {
-            report(Progress::Loading);
-        }
-        run(next);
-        BUSY.store(false, Ordering::Release);
-    });
-}
-pub fn reconcile(enabled: bool) {
-    if !enabled && snapshot().is_some() {
-        publish(None);
-    }
-}
-pub fn finished(directory: &Path, speakers: &Speakers, entries: &[TranscriptEntry]) {
-    if !crate::labs::voice_recognition()
-        || directory.parent() != crate::meeting::root().ok().as_deref()
-    {
-        return;
-    }
-    let Some(id) = directory
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(str::to_owned)
-    else {
-        return;
-    };
-    let entries = entries.to_vec();
-    let speakers = speakers.clone();
-    std::thread::spawn(move || {
-        if snapshot().is_none() {
-            run(None);
-        }
-        index(&id, &speakers, &entries);
-    });
-}
-fn run(next: Option<Arc<Meeting>>) {
-    if snapshot().is_none() {
-        let _lock = WRITER.lock().unwrap();
-        if !crate::labs::voice_recognition() {
-            return;
-        }
-        if snapshot().is_some() {
-            return;
-        }
-        match store::load() {
-            Ok(book) => {
-                publish(Some(book));
-                report(Progress::Idle);
-            }
-            Err(_) => {
-                ERROR.store(true, Ordering::Relaxed);
-                std::thread::sleep(Duration::from_secs(2));
-                return;
-            }
-        }
-        return;
-    }
-    let Some(m) = next else { return };
-    index(&m.id, &m.manifest.speakers, &m.entries);
-}
-fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
-    let _index = INDEXER.lock().unwrap();
-    for microphone in [false, true] {
-        if enabled(microphone) && snapshot().is_some_and(|b| !b.processed(id, microphone)) {
-            index_track(id, speakers, entries, microphone);
-            let mut stage = PROGRESS.lock().unwrap();
-            if matches!(*stage, Progress::Reading(..)) {
-                *stage = Progress::Idle;
-            }
-            if matches!(*stage, Progress::Model | Progress::Unavailable(_)) {
-                break;
-            }
-        }
-    }
-}
-fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], microphone: bool) {
-    if !crate::meeting::root().is_ok_and(|root| root.join(id).join(track(microphone)).is_file()) {
-        return;
-    }
-    let Some(path) = model::installed_or_kick_background() else {
-        report(Progress::Model);
-        return;
-    };
-    report(Progress::Reading(id.to_owned(), microphone));
-    let Some(engine) = shared_embedder(&path) else {
-        report(Progress::Unavailable(id.to_owned()));
-        return;
-    };
-    let Some(mut wav) = audio(id, microphone) else {
-        report(Progress::Unavailable(id.to_owned()));
-        return;
-    };
-
-    let mut cache = SessionVoiceCache::default();
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let seeds = seeds::extract_seeds(entries, &[], &engine, &mut wav, &mut cache, deadline);
-    let extra = if microphone {
-        discovery::collect(entries, &seeds, &engine, &mut wav, &mut cache, deadline)
-    } else {
-        Vec::new()
-    };
-    let _lock = WRITER.lock().unwrap();
-    if !enabled(microphone) || crate::desktop::process_exit::quitting() {
-        return;
-    }
-    let Some(old) = snapshot() else { return };
-    if old.processed(id, microphone) {
-        return;
-    }
-    let mut book = (*old).clone();
-    if !book.model.is_empty() && book.model != model::CAMPPLUS.sha256 {
-        ERROR.store(true, Ordering::Relaxed);
-        return;
-    }
-    book.model = model::CAMPPLUS.sha256.into();
-    // Older libraries already processed the strict seeds. Never replay
-    // those edits (including ignored samples) during the one-time upgrade.
-    let add_seeds = if microphone {
-        book.discovered_mic.insert(id.to_owned());
-        book.indexed_mic.insert(id.to_owned())
-    } else {
-        book.indexed.insert(id.to_owned())
-    };
-    let strict = seeds
-        .iter()
-        .filter(|_| add_seeds)
-        .map(|s| (s.span.start_ms(), s.span.end_ms(), &s.embedding, false));
-    let review = extra.iter().map(|(a, b, v)| (*a, *b, v, true));
-    for (start, end, embedding, review_only) in strict.chain(review) {
-        if review_only
-            && book
-                .samples
-                .iter()
-                .any(|s| s.meeting == id && s.microphone && s.start < end && s.end > start)
-        {
-            continue;
-        }
-        let vector = embedding.as_slice().to_vec();
-        let (matched, candidate) = if review_only {
-            (discovery::group(&book, id, &vector), None)
-        } else {
-            book.rank(&vector)
-        };
-        let voice = matched.unwrap_or_else(|| book.create());
-        let suggestion = entries
-            .iter()
-            .find(|e| {
-                !microphone
-                    && e.source == MeetingSource::System
-                    && e.start_ms <= (start + (end - start) / 2)
-                    && e.end_ms > (start + (end - start) / 2)
-            })
-            .and_then(|e| speakers.name(e.speaker.as_ref()?))
-            .map(|n| n.as_str().to_owned());
-        let mut clip = Vec::new();
-        if book.clips
-            && book
-                .samples
-                .iter()
-                .filter(|s| s.voice == voice && !s.clip.is_empty())
-                .count()
-                < 3
-            && let Some((pcm, true)) = wav.read_range_ms(start, end)
-        {
-            clip = pcm.into_iter().map(|x| (x * 32767.) as i16).collect();
-        }
-        book.samples.push(Sample {
-            meeting: id.to_owned(),
-            microphone,
-            start,
-            end,
-            voice,
-            confirmed: false,
-            review_only,
-            suggestion,
-            vector,
-            clip,
-            candidate,
-            history: Vec::new(),
-        });
-    }
-    if enabled(microphone) {
-        persist(book);
-    }
-}
 pub fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [TranscriptEntry]) {
-    if dir.parent() != crate::meeting::root().ok().as_deref() {
-        return;
-    }
-    confirmed::apply(dir, speakers, entries);
-    if !crate::labs::voice_recognition() {
-        return;
-    }
-    let Some(book) = snapshot() else { return };
-    let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
-        return;
-    };
-    let samples: Vec<_> = book
-        .samples
-        .iter()
-        .filter(|s| !s.microphone && s.meeting == id)
-        .collect();
-    let mut ids = BTreeMap::new();
-    for e in entries
-        .iter_mut()
-        .filter(|e| e.source == MeetingSource::System)
-    {
-        let mut overlapping = samples
-            .iter()
-            .filter(|s| s.start < e.end_ms && s.end > e.start_ms);
-        let Some(first) = overlapping.next() else {
-            continue;
-        };
-        if overlapping.any(|s| s.voice != first.voice) {
-            continue;
-        }
-        if !first.confirmed
-            && e.speaker
-                .as_ref()
-                .and_then(|id| speakers.name(id))
-                .is_some()
-        {
-            continue;
-        }
-        if let Some(name) = book
-            .names
-            .get(&first.voice)
-            .and_then(|s| SpeakerName::parse(s))
-        {
-            e.speaker = Some(
-                ids.entry(first.voice)
-                    .or_insert_with(|| speakers.add(name, NameSource::User))
-                    .clone(),
-            );
-        }
+    // Predictions are a review overlay, never user-authored transcript data.
+    if dir.parent() == crate::meeting::root().ok().as_deref() {
+        confirmed::apply(dir, speakers, entries);
     }
 }
 #[cfg(test)]
@@ -831,6 +553,19 @@ mod tests {
         assert!(b.processed("old", false));
         assert!(!b.processed("old", true));
         assert_eq!(track(true), "microphone.wav");
+    }
+    #[test]
+    fn only_one_provisional_seed_per_voice_until_confirmation() {
+        let mut b = review_fixture();
+        for s in &mut b.samples {
+            s.voice = 1;
+            s.review_only = false;
+        }
+        assert_eq!(b.rank(&[1., 0.]), (Some(1), None));
+        assert_eq!(b.rank(&[0., 1.]), (None, None));
+        b.samples[1].confirmed = true;
+        assert_eq!(b.rank(&[1., 0.]), (None, None));
+        assert_eq!(b.rank(&[0., 1.]), (Some(1), None));
     }
     #[test]
     fn short_turns_group_locally_until_confirmed() {

@@ -79,7 +79,9 @@ fn open(cipher: &Aes256Gcm, bytes: &[u8]) -> Result<Book> {
     for sample in &mut book.samples {
         let count = u32::from_le_bytes(take(&mut data, 4)?.try_into()?) as usize;
         sample.clip = take(&mut data, count.saturating_mul(2))?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
             .collect();
     }
@@ -96,9 +98,7 @@ pub(super) fn load() -> Result<Book> {
 }
 pub(super) fn save(book: &Book) -> Result<()> {
     let bytes = seal(&key()?, book)?;
-    if crate::labs::voice_recognition() {
-        crate::durable::write_private(&path()?, &bytes)?;
-    }
+    crate::durable::write_private(&path()?, &bytes)?;
     Ok(())
 }
 #[test]

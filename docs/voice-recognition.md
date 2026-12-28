@@ -5,9 +5,16 @@ remote track of recorded meetings and imported audio. Hex uses the same
 on-demand CAM++ model as speaker diarization. The switch leaves your existing
 diarization and call-app naming preferences unchanged.
 
+By default, Hex uses speaker embeddings only in memory within a single
+meeting. This Lab is an explicit exception. It keeps selected fingerprints
+encrypted on this device so a speaker can be recognised in later meetings.
+The recognition feature does not upload audio or fingerprints. The model
+may be downloaded. Confirmed remote names and time ranges are transcript
+data outside the encrypted library. They survive forgetting a voice.
+
 Enable this only for recordings you have permission to process this way.
 Opening Meetings starts indexing past recordings with available audio, newest
-first. Newly finished recordings are also processed in the background. Leave
+first. Unreadable tracks are deferred for a minute so other recordings can proceed. Newly finished recordings are also processed in the background. Leave
 Meetings open to catch up after a model download. Under **Search voices**,
 Hex shows the current track, recording time and queue, then the number of
 samples awaiting review. Transcripts alone cannot
@@ -129,6 +136,10 @@ Markdown files are unchanged. Automatic nicknames are displayed while the
 desktop library is loaded. Separate CLI processes can read confirmed labels.
 
 ## Experimental limits
+
+Before confirmation, one clear sample per voice can suggest the same nickname
+in other meetings. Short review-only samples cannot do this. Once a voice has
+confirmed samples, only those samples are used for cross-meeting matching.
 
 Similarity scores are heuristics. A different headset, background noise or
 similar voices may cause mistakes. Confirmations supply examples and can

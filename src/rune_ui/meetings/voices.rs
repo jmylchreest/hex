@@ -14,7 +14,7 @@ pub(super) struct Review {
     manage: bool,
     draft: TextEdit,
     hue: Option<u16>,
-    save_state: (bool, bool),
+    save_state: (bool, bool, bool),
     selected: Option<usize>,
     moving: Option<(library::Confirmation, MoveTo)>,
     confirm: bool,
@@ -28,6 +28,19 @@ pub(super) struct Review {
     activity: (library::Progress, u64),
     playing: Option<usize>,
     field: Option<Box<field::Field>>,
+    reduced: std::cell::Cell<bool>,
+}
+impl Review {
+    fn reset_editor(&mut self) {
+        self.manage = false;
+        self.draft = TextEdit::default();
+        self.hue = None;
+        self.confirm = false;
+        self.deleting = None;
+    }
+    fn editing(&self, id: u64) -> bool {
+        self.manage && self.voice == Some(id)
+    }
 }
 pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
     if ui.meetings.view == View::Voices && !on(ui) {
@@ -36,11 +49,23 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
         return true;
     }
     let state = &mut ui.meetings.voices;
+    if state.manage
+        && !state.voice.is_some_and(|id| {
+            library::snapshot().is_some_and(|book| {
+                book.names.get(&id).is_some_and(|n| {
+                    n.to_lowercase()
+                        .contains(&state.search.text.trim().to_lowercase())
+                })
+            })
+        })
+    {
+        state.reset_editor();
+    }
     let rev = library::revision();
     let failed = library::failed();
     let activity = library::progress();
     let playing = library::playing();
-    let animate = if playing.is_some() && ui.meetings.view == View::Voices {
+    let animate = if playing.is_some() && !state.reduced.get() && ui.meetings.view == View::Voices {
         if state.playing != playing {
             state.field = None;
         }
@@ -52,11 +77,17 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
         state.field = None;
         false
     };
-    let saving = (library::saving(), library::save_failed());
+    let saving = (
+        library::saving(),
+        library::save_failed(),
+        library::label_sync_failed(),
+    );
     let save_changed = state.save_state != saving;
     state.save_state = saving;
     if let Some((clip, target)) = &state.moving {
         if let Some(id) = library::snapshot().and_then(|b| clip.destination(&b, *target)) {
+            state.reset_editor();
+            state.search = TextEdit::default();
             state.voice = Some(id);
             state.offset = 0;
             state.history_offset = 0;
@@ -122,6 +153,10 @@ fn status(ui: &Ui, p: Paint, book: &library::Book, queued: usize) -> El {
             .unwrap_or_default()
     };
     let mut message = match stage {
+        _ if library::label_sync_failed() => {
+            tr("Transcript labels pending. Retry by reopening voice recognition.").to_owned()
+        }
+        _ if library::save_failed() => tr("Save failed. Try again.").to_owned(),
         _ if library::failed() => tr("Voice library unavailable").to_owned(),
         Progress::Loading => tr("Opening voice library…").to_owned(),
         Progress::Model => tr("Waiting for CAM++…").to_owned(),
@@ -212,7 +247,7 @@ pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
             },
             move |ui| {
                 if confirm {
-                    library::change(Edit::Clear, 0)
+                    library::clear()
                 }
                 ui.meetings.voices.confirm = !confirm;
             },
@@ -267,7 +302,7 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
     }
     let rev = library::revision();
     let playing = library::playing() == Some(index);
-    let button = ld::quiet_action(
+    ld::quiet_action(
         p,
         &format!("listen-{index}"),
         if playing {
@@ -291,8 +326,7 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
                 })
             }
         },
-    );
-    button
+    )
 }
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
@@ -427,13 +461,14 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         tools.push(action(
             p,
             "manage-voice",
-            if state.manage {
+            if state.editing(id) {
                 tr("Done")
             } else {
                 tr("Manage")
             },
             move |ui| {
-                if ui.meetings.voices.manage {
+                let editing = ui.meetings.voices.editing(id);
+                if editing {
                     if crate::meeting::SpeakerName::parse(&ui.meetings.voices.draft.text).is_none()
                     {
                         return;
@@ -442,7 +477,8 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 }
                 let state = &mut ui.meetings.voices;
                 state.voice = Some(id);
-                state.manage = !state.manage;
+                state.reset_editor();
+                state.manage = !editing;
                 state.confirm = false;
                 state.draft = TextEdit::new(current.clone());
                 state.hue = None;
@@ -551,7 +587,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             body = body.child(quality::card(ui, p, &book, id, colours[&id]));
         }
         if state.manage && state.voice == Some(id) {
-            body = body.child(manage::editor(ui, p, id, &book, rev));
+            body = body.child(manage::editor(ui, p, id, &book));
             let origins = book
                 .samples
                 .iter()
@@ -565,12 +601,15 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                     p,
                     &format!("unmerge-{from}"),
                     &tr_fill("Unmerge {}", name),
-                    move |_| library::change(Edit::Unmerge(id, from), rev),
+                    move |ui| manage::save(ui, Edit::Unmerge(id, from)),
                 ));
             }
             if book.names.len() > 1 {
                 body = body.child(body_heading(p, "merge-title", tr("Merge this voice into")));
-                body = body.child(manage::targets(ui, p, id, &book, rev, &colours));
+                if book.clips && book.samples.iter().any(|s| s.voice == id && s.saved()) {
+                    body=body.child(text(tr("Merging keeps up to three clips. Unmerging cannot recover discarded clips.")).key("merge-warning").font(p.k.ty.small).color(p.muted()).wrap());
+                }
+                body = body.child(manage::targets(ui, p, id, &book, &colours));
             }
         }
         let (mut history, mut review): (Vec<_>, Vec<_>) = grouped[&id]
@@ -693,4 +732,25 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             .child(ld::utility_bar(meta, tools))
             .child(ld::card_scroll(p, "voice-scroll", body)),
     )
+}
+
+pub(super) fn set_reduced(ui: &Ui, reduced: bool) {
+    ui.meetings.voices.reduced.set(reduced);
+}
+
+#[test]
+fn a_draft_and_confirmation_belong_to_only_one_voice() {
+    let mut state = Review {
+        voice: Some(1),
+        manage: true,
+        confirm: true,
+        hue: Some(120),
+        draft: TextEdit::new("Edited"),
+        ..Review::default()
+    };
+    assert!(!state.editing(2));
+    state.reset_editor();
+    assert!(
+        !state.editing(1) && !state.confirm && state.hue.is_none() && state.draft.text.is_empty()
+    );
 }

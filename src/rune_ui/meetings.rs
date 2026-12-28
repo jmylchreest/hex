@@ -39,6 +39,9 @@ mod selection;
 mod setup;
 mod tags;
 mod voices;
+pub(super) fn set_reduced(ui: &Ui, reduced: bool) {
+    voices::set_reduced(ui, reduced);
+}
 
 use detail::*;
 pub(in crate::rune_ui) use header::{handle_escape, header_back, header_title};
@@ -210,6 +213,18 @@ impl Meeting {
         }
         if let Transcript::Loaded { search, .. } = &self.transcript
             && search.contains(query)
+        {
+            return true;
+        }
+        if crate::labs::voice_recognition()
+            && crate::meeting::voices::snapshot().is_some_and(|b| {
+                b.samples.iter().any(|s| {
+                    s.meeting == self.id
+                        && b.names
+                            .get(&s.voice)
+                            .is_some_and(|name| name.to_lowercase().contains(query))
+                })
+            })
         {
             return true;
         }

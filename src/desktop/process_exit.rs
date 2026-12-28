@@ -93,6 +93,7 @@ impl Drain {
         let ran = work.is_some();
         if let Some(work) = work {
             work();
+            crate::meeting::voices::flush_edits();
         }
         ran
     }

@@ -126,6 +126,7 @@ struct FeedWorker {
 }
 
 struct CachedMeeting {
+    indexed: bool,
     source: std::sync::Arc<crate::meeting::query::Meeting>,
     transcript: Transcript,
     chapters: std::sync::Arc<[Chapter]>,
@@ -161,8 +162,12 @@ impl MeetingScanner {
             .meetings
             .iter()
             .map(|meeting| {
+                let indexed = voice_indexed(meeting);
                 let (transcript, chapters) = match self.cached.get(&meeting.id) {
-                    Some(hit) if std::sync::Arc::ptr_eq(&hit.source, meeting) => {
+                    Some(hit)
+                        if hit.indexed == indexed
+                            && std::sync::Arc::ptr_eq(&hit.source, meeting) =>
+                    {
                         (hit.transcript.clone(), std::sync::Arc::clone(&hit.chapters))
                     }
                     _ => {
@@ -170,6 +175,7 @@ impl MeetingScanner {
                         self.cached.insert(
                             meeting.id.clone(),
                             CachedMeeting {
+                                indexed,
                                 source: std::sync::Arc::clone(meeting),
                                 transcript: transcript.clone(),
                                 chapters: std::sync::Arc::clone(&chapters),
@@ -241,6 +247,11 @@ impl MeetingFeed {
     }
 }
 
+fn voice_indexed(meeting: &crate::meeting::query::Meeting) -> bool {
+    crate::labs::voice_recognition()
+        && crate::meeting::voices::snapshot().is_some_and(|b| b.contains_meeting(&meeting.id))
+}
+
 fn pane_content(
     meeting: &crate::meeting::query::Meeting,
     now_ms: u64,
@@ -248,9 +259,7 @@ fn pane_content(
     let transcript = if meeting.entries.is_empty() && !meeting.warnings.is_empty() {
         Transcript::Unavailable(meeting.warnings.join("\n"))
     } else {
-        let indexed = crate::labs::voice_recognition()
-            && crate::meeting::voices::snapshot()
-                .is_some_and(|b| b.samples.iter().any(|s| s.meeting == meeting.id));
+        let indexed = voice_indexed(meeting);
         Transcript::loaded(display_turns(
             &meeting.entries,
             meeting.manifest.labels(),

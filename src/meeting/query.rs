@@ -247,7 +247,6 @@ impl Passage {
 
 #[derive(Clone, PartialEq)]
 struct Fingerprint {
-    voices: (bool, u64),
     files: Vec<Option<(u64, Option<SystemTime>)>>,
     in_progress: bool,
 }

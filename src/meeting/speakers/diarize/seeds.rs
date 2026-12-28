@@ -1,13 +1,14 @@
-//! Purity-filtered seed extraction on `<meeting>/system.wav` for audio-only
-//! speaker diarization.
+//! Purity-filtered seed extraction for system diarization and opt-in
+//! recognition on either meeting track.
 //!
-//! Seeds come strictly from clean solo remote stretches (`1.5 s ..= 4.0 s`)
-//! free of local-microphone overlap and passing half-window self-similarity
+//! Seeds come strictly from clean solo stretches (`1.5 s ..= 4.0 s`)
+//! free of other-track overlap and passing half-window self-similarity
 //! (`cos(left_half, right_half) >= 0.60`). Short backchannels (`< 1.5 s`),
 //! crosstalk, and mid-window speaker switches never mint clusters.
 //!
 //! Biometric privacy invariant: [`Seed`] holds its [`Embedding`] strictly in
 //! RAM, implements neither `Serialize` nor `Debug`, and zeroizes on drop.
+//! Only the separate Voice recognition Lab copies vectors for persistence.
 
 use std::time::Instant;
 

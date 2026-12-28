@@ -28,7 +28,8 @@ thread_local! {
 }
 
 /// An L2-normalized speaker embedding held strictly in RAM and zeroized when
-/// dropped. Never serialized, logged, or persisted.
+/// dropped. Diarization never persists it. The separate Voice recognition
+/// Lab copies selected vectors into an encrypted, device-local library.
 #[derive(Clone)]
 pub(super) struct Embedding(Vec<f32>);
 
