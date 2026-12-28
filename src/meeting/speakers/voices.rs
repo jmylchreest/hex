@@ -24,6 +24,8 @@ pub(crate) use store::exists;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Sample {
     pub meeting: String,
+    #[serde(default)]
+    pub microphone: bool,
     pub start: u64,
     pub end: u64,
     pub voice: u64,
@@ -50,6 +52,8 @@ pub struct Book {
     pub samples: Vec<Sample>,
     pub clips: bool,
     indexed: BTreeSet<String>,
+    #[serde(default)]
+    indexed_mic: BTreeSet<String>,
     next: u64,
     model: String,
 }
@@ -64,6 +68,13 @@ pub enum Edit {
     Clear,
 }
 impl Book {
+    fn processed(&self, id: &str, microphone: bool) -> bool {
+        if microphone {
+            self.indexed_mic.contains(id)
+        } else {
+            self.indexed.contains(id)
+        }
+    }
     fn create(&mut self) -> u64 {
         self.next += 1;
         let n = self.next;
@@ -161,8 +172,8 @@ impl Book {
                 continue;
             }
             if s.clip.is_empty()
-                && let Some((pcm, true)) =
-                    audio(&s.meeting).and_then(|mut wav| wav.read_range_ms(s.start, s.end))
+                && let Some((pcm, true)) = audio(&s.meeting, s.microphone)
+                    .and_then(|mut wav| wav.read_range_ms(s.start, s.end))
             {
                 s.clip = pcm.into_iter().map(|x| (x * 32767.) as i16).collect();
             }
@@ -290,11 +301,27 @@ pub fn change(edit: Edit, expected: u64) {
         }
     });
 }
-fn audio(id: &str) -> Option<WavSpanReader> {
+fn track(microphone: bool) -> &'static str {
+    if microphone {
+        "microphone.wav"
+    } else {
+        "system.wav"
+    }
+}
+fn enabled(microphone: bool) -> bool {
+    crate::labs::voice_recognition()
+        && (!microphone || crate::app_settings::meeting_voice_microphone())
+}
+fn audio(id: &str, microphone: bool) -> Option<WavSpanReader> {
     if Path::new(id).file_name()?.to_str()? != id {
         return None;
     }
-    WavSpanReader::open(&crate::meeting::root().ok()?.join(id).join("system.wav"))
+    WavSpanReader::open(
+        &crate::meeting::root()
+            .ok()?
+            .join(id)
+            .join(track(microphone)),
+    )
 }
 pub fn play(sample: &Sample) {
     let sample = sample.clone();
@@ -304,8 +331,8 @@ pub fn play(sample: &Sample) {
         }
         let samples = if !sample.clip.is_empty() {
             sample.clip.iter().map(|x| *x as f32 / 32768.).collect()
-        } else if let Some((pcm, true)) =
-            audio(&sample.meeting).and_then(|mut wav| wav.read_range_ms(sample.start, sample.end))
+        } else if let Some((pcm, true)) = audio(&sample.meeting, sample.microphone)
+            .and_then(|mut wav| wav.read_range_ms(sample.start, sample.end))
         {
             pcm
         } else {
@@ -340,8 +367,11 @@ pub fn scan(root: &Path, meetings: &[Arc<Meeting>]) {
             !m.in_progress
                 && m.status == MeetingStatus::Complete
                 && !m.entries.is_empty()
-                && book.as_ref().is_none_or(|b| !b.indexed.contains(&m.id))
-                && root.join(&m.id).join("system.wav").is_file()
+                && [false, true].into_iter().any(|mic| {
+                    enabled(mic)
+                        && book.as_ref().is_none_or(|b| !b.processed(&m.id, mic))
+                        && root.join(&m.id).join(track(mic)).is_file()
+                })
         })
         .cloned();
     if next.is_none() && book.is_some() {
@@ -403,16 +433,22 @@ fn run(next: Option<Arc<Meeting>>) {
     index(&m.id, &m.manifest.speakers, &m.entries);
 }
 fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
-    if !crate::labs::voice_recognition() {
-        return;
+    for microphone in [false, true] {
+        if enabled(microphone) && snapshot().is_some_and(|b| !b.processed(id, microphone)) {
+            index_track(id, speakers, entries, microphone);
+        }
     }
+}
+fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], microphone: bool) {
     let Some(path) = model::installed_or_kick_background() else {
         return;
     };
     let Some(engine) = shared_embedder(&path) else {
         return;
     };
-    let Some(mut wav) = audio(id) else { return };
+    let Some(mut wav) = audio(id, microphone) else {
+        return;
+    };
 
     let seeds = seeds::extract_seeds(
         entries,
@@ -423,11 +459,11 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
         Instant::now() + Duration::from_secs(90),
     );
     let _lock = WRITER.lock().unwrap();
-    if !crate::labs::voice_recognition() || crate::desktop::process_exit::quitting() {
+    if !enabled(microphone) || crate::desktop::process_exit::quitting() {
         return;
     }
     let Some(old) = snapshot() else { return };
-    if old.indexed.contains(id) {
+    if old.processed(id, microphone) {
         return;
     }
     let mut book = (*old).clone();
@@ -436,7 +472,11 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
         return;
     }
     book.model = model::CAMPPLUS.sha256.into();
-    book.indexed.insert(id.to_owned());
+    if microphone {
+        book.indexed_mic.insert(id.to_owned());
+    } else {
+        book.indexed.insert(id.to_owned());
+    }
     for seed in seeds {
         let start = seed.span.start_ms();
         let end = seed.span.end_ms();
@@ -446,7 +486,8 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
         let suggestion = entries
             .iter()
             .find(|e| {
-                e.source == MeetingSource::System
+                !microphone
+                    && e.source == MeetingSource::System
                     && e.start_ms <= seed.span.middle_ms()
                     && e.end_ms > seed.span.middle_ms()
             })
@@ -466,6 +507,7 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
         }
         book.samples.push(Sample {
             meeting: id.to_owned(),
+            microphone,
             start,
             end,
             voice,
@@ -476,7 +518,9 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry]) {
             candidate,
         });
     }
-    persist(book);
+    if enabled(microphone) {
+        persist(book);
+    }
 }
 pub fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [TranscriptEntry]) {
     if dir.parent() != crate::meeting::root().ok().as_deref() {
@@ -490,7 +534,11 @@ pub fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [TranscriptEntry
     let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
         return;
     };
-    let samples: Vec<_> = book.samples.iter().filter(|s| s.meeting == id).collect();
+    let samples: Vec<_> = book
+        .samples
+        .iter()
+        .filter(|s| !s.microphone && s.meeting == id)
+        .collect();
     let mut ids = BTreeMap::new();
     for e in entries
         .iter_mut()
@@ -530,12 +578,23 @@ pub fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [TranscriptEntry
 mod tests {
     use super::*;
     #[test]
+    fn microphone_index_is_independent_for_existing_libraries() {
+        let b: Book = serde_json::from_str(
+            r#"{"names":{},"samples":[],"clips":false,"indexed":["old"],"next":0,"model":""}"#,
+        )
+        .unwrap();
+        assert!(b.processed("old", false));
+        assert!(!b.processed("old", true));
+        assert_eq!(track(true), "microphone.wav");
+    }
+    #[test]
     fn matching_and_corrections() {
         let mut b = Book::default();
         for v in [vec![1., 0.], vec![0., 1.]] {
             let voice = b.create();
             b.samples.push(Sample {
                 meeting: "a".into(),
+                microphone: false,
                 start: 0,
                 end: 1800,
                 voice,

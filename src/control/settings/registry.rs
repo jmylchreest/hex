@@ -1324,6 +1324,11 @@ pub(super) const KEYS: &[Key] = &[
         "How long finished meetings keep their audio while their transcripts, notes, summary, and Markdown stay; none follows meetings.retention",
     ),
     key(
+        "meetings.voice_microphone",
+        Kind::Bool,
+        "With Voice recognition enabled, fingerprint microphone speech in new and saved meetings on this device",
+    ),
+    key(
         "meetings.speaker_names",
         Kind::Bool,
         "Name remote speakers in meeting transcripts from Slack huddles, using ephemeral in-memory voiceprints that never touch disk; on by default (macOS and Windows)",

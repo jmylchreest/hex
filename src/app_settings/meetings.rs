@@ -99,6 +99,9 @@ pub struct MeetingSettings {
     /// Name remote speakers in meeting transcripts from Slack huddles
     /// (macOS and Windows); on by default.
     pub speaker_names: bool,
+    /// Opt in to fingerprinting microphone speech from retained and new meetings.
+    #[serde(default)]
+    pub voice_microphone: bool,
     /// Split a meeting's text into chapters while it records; on by
     /// default.
     pub live_chapters: bool,
@@ -426,6 +429,7 @@ impl Default for MeetingSettings {
             retention: None,
             audio_retention: None,
             speaker_names: DEFAULT_SPEAKER_NAMES,
+            voice_microphone: false,
             live_chapters: DEFAULT_LIVE_CHAPTERS,
             stop_when_call_ends: false,
             export: MeetingExportSettings::default(),
@@ -595,6 +599,12 @@ fn audio_retention_in(settings: &serde_json::Value) -> Option<MeetingRetention> 
     (migrated || lab_on)
         .then(|| retention_in(settings, "audio_retention"))
         .flatten()
+}
+
+pub fn meeting_voice_microphone() -> bool {
+    meetings_enabled()
+        && crate::labs::voice_recognition()
+        && MEETING_VOICE_MICROPHONE.load(Ordering::Acquire)
 }
 
 /// Meetings › Settings' Speaker names, as last applied (`meetings.speaker_names`,

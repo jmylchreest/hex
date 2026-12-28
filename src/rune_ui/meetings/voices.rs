@@ -53,16 +53,11 @@ fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
     };
 }
 pub(super) fn review(p: Paint, id: &str, turn: &Turn) -> Option<El> {
-    if turn.mine {
-        return None;
-    }
     let book = library::snapshot()?;
     let end = turn.entries.last()?.end_ms;
-    let (i, s) = book
-        .samples
-        .iter()
-        .enumerate()
-        .find(|(_, s)| s.meeting == id && s.start < end && s.end > turn.start_ms)?;
+    let (i, s) = book.samples.iter().enumerate().find(|(_, s)| {
+        s.microphone == turn.mine && s.meeting == id && s.start < end && s.end > turn.start_ms
+    })?;
     let voice = s.voice;
     Some(action(p, "review-voice", tr("Review voice"), move |ui| {
         choose(ui, voice, Some(i))
@@ -179,7 +174,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                         .wrap(),
                 );
                 if let Some(turn) = meeting.turns().iter().find(|turn| {
-                    !turn.mine
+                    turn.mine == s.microphone
                         && turn
                             .entries
                             .iter()
@@ -286,7 +281,16 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                         },
                         move |ui| choose(ui, id, Some(i)),
                     ))
-                    .child(label(format!("{} · {}", length(s.start), title)));
+                    .child(label(format!(
+                        "{} · {} · {}",
+                        length(s.start),
+                        if s.microphone {
+                            tr("Microphone")
+                        } else {
+                            tr("System audio")
+                        },
+                        title
+                    )));
                 if let Some(suggestion) = s.suggestion.clone() {
                     r = r.child(action(p, "suggestion", &suggestion.clone(), move |_| {
                         library::change(Edit::Rename(id, suggestion.clone()), rev)

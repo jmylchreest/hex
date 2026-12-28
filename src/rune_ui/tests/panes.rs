@@ -4763,3 +4763,22 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     refresh(&mut rt);
     assert!(rt.find("voices").is_none());
 }
+
+#[test]
+fn voice_microphone_requires_lab_and_is_opt_in() {
+    let mut rt = runtime("portal", true, (980.0, 2600.0));
+    rt.state.settings.meetings.enabled = true;
+    rt.state.pane = Pane::Meetings;
+    rt.state.meetings.view = meetings::View::Settings;
+    refresh(&mut rt);
+    assert!(rt.find("meeting-voice-microphone").is_none());
+    rt.state.settings.labs.voice_recognition = true;
+    refresh(&mut rt);
+    assert!(!rt.state.settings.meetings.voice_microphone);
+    tap(&mut rt, "meeting-voice-microphone");
+    assert!(rt.state.settings.meetings.voice_microphone);
+    assert!(!rt.state.settings.labs.speaker_diarization);
+    rt.state.settings.labs.voice_recognition = false;
+    refresh(&mut rt);
+    assert!(rt.find("meeting-voice-microphone").is_none());
+}

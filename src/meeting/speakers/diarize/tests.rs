@@ -991,3 +991,36 @@ fn biometric_embeddings_are_not_serialize_not_debug_and_never_touch_disk() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn voice_microphone_seeds_exclude_the_system_track() {
+    use super::super::voiceprints::{SessionVoiceCache, WavSpanReader, shared_embedder};
+    let dir = temp_folder("mic-enrolment");
+    let model = dir.join("model.onnx");
+    write_synthetic_onnx(&model);
+    let engine = shared_embedder(&model).unwrap();
+    let path = dir.join("microphone.wav");
+    write_system_wav(
+        &path,
+        9000,
+        &[span(1000, 3600, VOICE_1), span(5000, 7600, VOICE_2)],
+    );
+    let entries = [
+        TranscriptEntry::new(MeetingSource::Microphone, 1000, 3600, "solo"),
+        TranscriptEntry::new(MeetingSource::Microphone, 5000, 7600, "overlap"),
+        sys(5000, 7600, "remote"),
+    ];
+    let mut reader = WavSpanReader::open(&path).unwrap();
+    let samples = super::seeds::extract_seeds(
+        &entries,
+        &[],
+        &engine,
+        &mut reader,
+        &mut SessionVoiceCache::default(),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    );
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].span.start_ms(), 1000);
+    assert_eq!(samples[0].span.end_ms(), 3600);
+    fs::remove_dir_all(dir).unwrap();
+}

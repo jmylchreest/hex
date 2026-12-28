@@ -9,6 +9,7 @@ use super::super::fbank::SAMPLE_RATE;
 
 pub(in crate::meeting::speakers) struct WavSpanReader {
     file: File,
+    microphone: bool,
     offset_ms: u64,
     data_offset: u64,
     total_frames: usize,
@@ -23,6 +24,14 @@ enum SampleKind {
 }
 
 impl WavSpanReader {
+    pub(in crate::meeting::speakers) fn source(&self) -> crate::meeting::MeetingSource {
+        if self.microphone {
+            crate::meeting::MeetingSource::Microphone
+        } else {
+            crate::meeting::MeetingSource::System
+        }
+    }
+
     pub(in crate::meeting::speakers) fn open(path: &Path) -> Option<Self> {
         let mut file = File::open(path).ok()?;
         let file_len = file.metadata().ok()?.len();
@@ -83,6 +92,7 @@ impl WavSpanReader {
                 let frame_bytes = channels * bytes_per_sample;
                 return Some(Self {
                     file,
+                    microphone: path.ends_with("microphone.wav"),
                     offset_ms: track_offset(path),
                     data_offset: body,
                     total_frames: (data_bytes as usize) / frame_bytes,
@@ -141,7 +151,7 @@ impl WavSpanReader {
         let mut raw = vec![0_u8; frames * frame_bytes];
         self.file.read_exact(&mut raw).ok()?;
         let ch = self.channels;
-        let samples = match self.sample_kind {
+        let mut samples: Vec<f32> = match self.sample_kind {
             SampleKind::Float32 => raw
                 .as_chunks::<4>()
                 .0
@@ -155,6 +165,15 @@ impl WavSpanReader {
                 .map(|f| i16::from_le_bytes(f[0]) as f32 / 32_768.0)
                 .collect(),
         };
+        // Floating point microphone gain can exceed unity without clipping.
+        if self.microphone && matches!(self.sample_kind, SampleKind::Float32) {
+            let peak = samples.iter().map(|s| s.abs()).fold(0f32, f32::max);
+            if peak > 1.0 && peak.is_finite() {
+                for s in &mut samples {
+                    *s *= 0.95 / peak;
+                }
+            }
+        }
         Some((samples, complete))
     }
 }
@@ -182,9 +201,13 @@ fn track_offset(path: &Path) -> u64 {
             .as_ref()
             .and_then(|m| m.microphone.first_arrival_us),
     );
-    system
-        .zip(mic)
-        .map_or(0, |(sys, mic)| sys.saturating_sub(mic) / 1_000)
+    system.zip(mic).map_or(0, |(sys, mic)| {
+        if path.ends_with("microphone.wav") {
+            mic.saturating_sub(sys) / 1000
+        } else {
+            sys.saturating_sub(mic) / 1000
+        }
+    })
 }
 
 #[cfg(test)]

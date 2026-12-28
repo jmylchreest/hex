@@ -9,7 +9,19 @@ Enable this only for recordings you have permission to process this way.
 Opening Meetings starts indexing past recordings with available audio, newest
 first. Newly finished recordings are also processed in the background. Leave
 Meetings open to catch up after a model download. Transcripts alone cannot
-supply fingerprints. The microphone track stays labelled You.
+supply fingerprints. By default, Hex fingerprints only system audio.
+
+## Include microphone speech
+
+With the Lab enabled, turn on **Meetings → Settings → Recognise voices on the microphone**.
+This uses the microphone track Hex already records, including saved audio from
+meetings previously scanned for remote voices. Keep Meetings open while the
+library catches up. It does not start a recording or change audio retention.
+Any speaker near that microphone can contribute samples. Overlapping system
+speech and low-quality windows are excluded. Microphone turns stay labelled
+You in the transcript. Use Review voice or the Voices tab to hear and name
+their samples. Turning the option off stops new microphone fingerprinting.
+Previously collected samples remain until forgotten or the library is deleted.
 
 ## Review a voice
 

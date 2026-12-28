@@ -6,6 +6,8 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Recognise voices on the microphone", ["Rozpoznawaj głosy z mikrofonu", "识别麦克风中的声音", "マイクの声を識別", "Stimmen am Mikrofon erkennen", "Reconocer voces del micrófono", "Розпізнавати голоси з мікрофона"]),
+    ("Use microphone audio from new and saved meetings to create encrypted voiceprints on this device", ["Twórz na tym urządzeniu zaszyfrowane odciski głosowe z dźwięku mikrofonu w nowych i zapisanych spotkaniach", "使用新会议和已保存会议的麦克风音频，在此设备上创建加密声纹", "新しい会議と保存済みの会議のマイク音声から、この端末で暗号化された声紋を作成します", "Aus dem Mikrofonton neuer und gespeicherter Meetings verschlüsselte Stimmabdrücke auf diesem Gerät erstellen", "Usa el audio del micrófono de reuniones nuevas y guardadas para crear huellas de voz cifradas en este dispositivo", "Створювати на цьому пристрої зашифровані голосові відбитки з аудіо мікрофона нових і збережених зустрічей"]),
     ("Voice recognition", ["Rozpoznawanie głosów", "声纹识别", "声紋認識", "Stimmenerkennung", "Reconocimiento de voces", "Розпізнавання голосів"]),
     ("Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.", ["Wymaga włączenia spotkań. Rozpoznawaj głosy w nowych i wcześniejszych spotkaniach. Zaszyfrowane odciski głosowe są przechowywane na urządzeniu.", "需启用会议。识别新旧会议中重复出现的声音。声纹会加密保存在此设备上。", "会議を有効にしてください。過去と今後の会議で同じ話者の声を認識します。声紋は暗号化してこの端末に保存します。", "Erfordert Meetings. Wiederkehrende Stimmen in neuen und früheren Meetings erkennen. Stimmabdrücke werden verschlüsselt auf diesem Gerät gespeichert.", "Requiere Reuniones. Reconoce voces recurrentes en reuniones nuevas y anteriores. Las huellas de voz se cifran y guardan en este dispositivo.", "Потрібно ввімкнути зустрічі. Розпізнавайте знайомі голоси в нових і минулих зустрічах. Голосові відбитки зберігаються на пристрої в зашифрованому вигляді."]),
     ("Speaker diarization", ["Rozróżnianie rozmówców", "发言人分离", "話者の識別", "Sprechertrennung", "Separación de interlocutores", "Розрізнення мовців"]),
@@ -14,6 +16,14 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    (
+        "Recognise voices on the microphone",
+        "Reconnaître les voix au micro",
+    ),
+    (
+        "Use microphone audio from new and saved meetings to create encrypted voiceprints on this device",
+        "Créer sur cet appareil des empreintes vocales chiffrées à partir du son du micro des réunions nouvelles et enregistrées",
+    ),
     ("Voice recognition", "Reconnaissance des voix"),
     (
         "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",
@@ -28,6 +38,14 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    (
+        "Recognise voices on the microphone",
+        "Reconhecer vozes pelo microfone",
+    ),
+    (
+        "Use microphone audio from new and saved meetings to create encrypted voiceprints on this device",
+        "Use o áudio do microfone de reuniões novas e salvas para criar impressões vocais criptografadas neste dispositivo",
+    ),
     ("Voice recognition", "Reconhecimento de vozes"),
     (
         "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",
@@ -42,6 +60,14 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    (
+        "Recognise voices on the microphone",
+        "Распознавать голоса с микрофона",
+    ),
+    (
+        "Use microphone audio from new and saved meetings to create encrypted voiceprints on this device",
+        "Создавать на этом устройстве зашифрованные голосовые отпечатки из звука микрофона новых и сохранённых встреч",
+    ),
     ("Voice recognition", "Распознавание голосов"),
     (
         "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",
@@ -56,6 +82,14 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    (
+        "Recognise voices on the microphone",
+        "Mikrofonhangok felismerése",
+    ),
+    (
+        "Use microphone audio from new and saved meetings to create encrypted voiceprints on this device",
+        "Titkosított hanglenyomatok létrehozása ezen az eszközön az új és mentett találkozók mikrofonhangjából",
+    ),
     ("Voice recognition", "Hangazonosítás"),
     (
         "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",
@@ -70,6 +104,14 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    (
+        "Recognise voices on the microphone",
+        "Mikrofondaki sesleri tanı",
+    ),
+    (
+        "Use microphone audio from new and saved meetings to create encrypted voiceprints on this device",
+        "Yeni ve kayıtlı toplantıların mikrofon sesinden bu cihazda şifreli ses izleri oluştur",
+    ),
     ("Voice recognition", "Ses tanıma"),
     (
         "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",

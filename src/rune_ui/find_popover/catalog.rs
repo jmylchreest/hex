@@ -619,6 +619,11 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
     )
     .about(tr("Floating pill while a meeting records"))
     .keywords("pill hud overlay floating recording");
+    if Feature::VoiceRecognition.on(&ui.settings) {
+        c.add(m,"meeting-voice-microphone",recording,tr_both("Recognise voices on the microphone"))
+            .about(tr("Use microphone audio from new and saved meetings to create encrypted voiceprints on this device"))
+            .keywords("voice recognition microphone fingerprinting speaker");
+    }
     if caps.meeting_speaker_names {
         c.add(m, "meeting-speaker-names", recording, tr_both("Speaker names"))
             .about(tr("Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"))

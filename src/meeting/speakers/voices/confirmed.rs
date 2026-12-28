@@ -7,7 +7,7 @@ type Labels = Vec<(u64, u64, String)>;
 
 fn labels(book: &Book) -> BTreeMap<&str, Labels> {
     let mut map: BTreeMap<&str, Labels> = BTreeMap::new();
-    for s in book.samples.iter().filter(|s| s.confirmed) {
+    for s in book.samples.iter().filter(|s| s.confirmed && !s.microphone) {
         if let Some(name) = book.names.get(&s.voice) {
             map.entry(&s.meeting)
                 .or_default()

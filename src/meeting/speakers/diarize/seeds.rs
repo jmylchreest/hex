@@ -59,7 +59,7 @@ impl Drop for Seed {
 /// Counts candidate seed windows from transcript timestamps alone without
 /// touching `system.wav`, used by live cadence gating.
 pub(super) fn count_candidate_windows(entries: &[TranscriptEntry]) -> usize {
-    candidate_windows(entries).len()
+    candidate_windows(entries, MeetingSource::System).len()
 }
 
 /// Extracts purity-verified [`Seed`]s from `<meeting>/system.wav`.
@@ -71,7 +71,7 @@ pub(in crate::meeting::speakers) fn extract_seeds(
     cache: &mut SessionVoiceCache,
     deadline: Instant,
 ) -> Vec<Seed> {
-    let windows = candidate_windows(entries);
+    let windows = candidate_windows(entries, wav.source());
     if windows.is_empty() {
         return Vec::new();
     }
@@ -137,10 +137,10 @@ fn embed_half(
     (stats.rms >= 1.5e-4 && stats.voiced_ratio >= 0.22).then_some(emb)
 }
 
-pub(super) fn local_mic_exclusions(entries: &[TranscriptEntry]) -> Vec<Interval> {
+fn other_track_exclusions(entries: &[TranscriptEntry], target: MeetingSource) -> Vec<Interval> {
     let mut mic: Vec<Interval> = entries
         .iter()
-        .filter(|e| e.source == MeetingSource::Microphone && e.end_ms > e.start_ms)
+        .filter(|e| e.source != target && e.end_ms > e.start_ms)
         .map(|e| {
             Interval::new(
                 e.start_ms.saturating_sub(MIC_BLEED_GUARD_MS),
@@ -161,22 +161,20 @@ pub(super) fn local_mic_exclusions(entries: &[TranscriptEntry]) -> Vec<Interval>
     merged
 }
 
-fn candidate_windows(entries: &[TranscriptEntry]) -> Vec<Interval> {
-    let mic_exclusions = local_mic_exclusions(entries);
-    let mut remote: Vec<Interval> = entries
+fn candidate_windows(entries: &[TranscriptEntry], target: MeetingSource) -> Vec<Interval> {
+    let exclusions = other_track_exclusions(entries, target);
+    let mut speech: Vec<Interval> = entries
         .iter()
-        .filter(|e| {
-            e.source == MeetingSource::System && e.end_ms > e.start_ms && !e.text.trim().is_empty()
-        })
+        .filter(|e| e.source == target && e.end_ms > e.start_ms && !e.text.trim().is_empty())
         .map(|e| Interval::new(e.start_ms, e.end_ms))
         .collect();
-    remote.sort_by_key(|iv| (iv.start_ms(), iv.end_ms()));
+    speech.sort_by_key(|iv| (iv.start_ms(), iv.end_ms()));
 
     // Merge pauses < 300 ms while building a seed-sized stretch; always split
     // pauses >= 600 ms or once the current stretch has reached MIN_SEED_MS so
     // back-to-back turns by different speakers keep their ASR boundary.
-    let mut stretches: Vec<Interval> = Vec::with_capacity(remote.len());
-    for iv in remote {
+    let mut stretches: Vec<Interval> = Vec::with_capacity(speech.len());
+    for iv in speech {
         match stretches.last_mut() {
             Some(last) => {
                 let gap = iv.start_ms().saturating_sub(last.end_ms());
@@ -193,7 +191,7 @@ fn candidate_windows(entries: &[TranscriptEntry]) -> Vec<Interval> {
 
     let mut windows = Vec::new();
     for stretch in stretches {
-        for solo in subtract_exclusions(stretch, &mic_exclusions) {
+        for solo in subtract_exclusions(stretch, &exclusions) {
             let dur = solo.end_ms().saturating_sub(solo.start_ms());
             if dur < MIN_SEED_MS {
                 continue;

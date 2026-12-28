@@ -573,6 +573,14 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             )
             .into(),
         );
+        if Feature::VoiceRecognition.on(&ui.settings) {
+            recording.push(icon_toggle_row(p, "meeting-voice-microphone", &icons::MIC,
+                tr("Recognise voices on the microphone"),
+                tr("Use microphone audio from new and saved meetings to create encrypted voiceprints on this device"),
+                meetings.voice_microphone, |ui: &mut Ui| {
+                    ui.update(|settings|settings.meetings.voice_microphone = !settings.meetings.voice_microphone);
+                }).into());
+        }
         if ui.platform.caps.meeting_speaker_names {
             recording.push(
                 icon_toggle_row(
