@@ -4,7 +4,6 @@ use crate::meeting::voices::{self as library, Edit};
 
 #[derive(Default)]
 pub(super) struct Review {
-    pub open: bool,
     voice: Option<u64>,
     draft: TextEdit,
     selected: Option<usize>,
@@ -14,6 +13,11 @@ pub(super) struct Review {
     failed: bool,
 }
 pub(super) fn poll(ui: &mut Ui) -> bool {
+    if ui.meetings.view == View::Voices && !on(ui) {
+        ui.meetings.view = View::Recordings;
+        ui.meetings.voices = Review::default();
+        return true;
+    }
     let state = &mut ui.meetings.voices;
     let rev = library::revision();
     let failed = library::failed();
@@ -40,8 +44,8 @@ pub(super) fn on(ui: &Ui) -> bool {
     crate::labs::Feature::VoiceRecognition.on(&ui.settings)
 }
 fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
+    ui.meetings.view = View::Voices;
     ui.meetings.voices = Review {
-        open: true,
         voice: Some(id),
         selected: sample,
         rev: library::revision(),
@@ -66,13 +70,13 @@ pub(super) fn review(p: Paint, id: &str, turn: &Turn) -> Option<El> {
 }
 pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
     if on(ui) {
-        Some(action(p, "voices", tr("Voices"), |ui| {
-            ui.meetings.voices = Review {
-                open: true,
-                rev: library::revision(),
-                ..Default::default()
-            }
-        }))
+        p.refined.then(|| {
+            Button::new(tr("Voices"))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|ui: &mut Ui, tx: &mut Tx| select_view(ui, View::Voices, tx))
+                .build_push(p.k)
+                .key("voices")
+        })
     } else if library::exists() {
         let confirm = ui.meetings.voices.confirm;
         Some(action(
@@ -124,15 +128,18 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
     let mut body = page(p, "voice-library").child(body_heading(p, "title", tr("Voices")));
     let back = action(p, "voice-back", tr("Back"), |ui| {
         let state = &mut ui.meetings.voices;
-        if state.selected.take().is_none() {
-            state.open = state.voice.take().is_some();
+        if state.selected.take().is_none() && state.voice.take().is_none() {
+            ui.meetings.view = View::Recordings;
         }
         state.offset = 0;
         state.confirm = false;
     });
     let render = |body| {
         (
-            vec![back],
+            (p.refined || state.voice.is_some())
+                .then_some(back)
+                .into_iter()
+                .collect(),
             super::super::settings_body(p, "voice-scroll", body),
         )
     };

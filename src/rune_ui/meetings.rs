@@ -234,6 +234,7 @@ impl Meeting {
 pub(super) enum View {
     #[default]
     Recordings,
+    Voices,
     Settings,
 }
 
@@ -597,7 +598,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         return (actions, super::settings_body(p, "settings-scroll", content));
     }
     let action = recording_action(ui, p);
-    if voices::on(ui) && ui.meetings.voices.open {
+    if voices::on(ui) && ui.meetings.view == View::Voices {
         return voices::pane(ui, p);
     }
     let (mut actions, body) = recordings(ui, p, layer, action);
@@ -613,35 +614,30 @@ fn settings_action(ui: &Ui, p: Paint) -> Option<El> {
     (active.is_some() || ui.meetings.stop_pending).then(|| elapsed_group(p, active))
 }
 
-/// The header's `Recordings | Settings` switch, beside the title so it stays
+/// The header's Recordings, optional Voices, and Settings switch, beside the title so it stays
 /// put whichever view shows; none while the opt-in card does, and none under
 /// refined navigation, where Recordings drills into Settings.
 pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     if p.refined || !available(ui) {
         return None;
     }
-    let views = [tr("Recordings"), tr("Settings")];
-    let selected = match ui.meetings.view {
-        View::Recordings => 0,
-        View::Settings => 1,
-    };
+    let mut views = vec![(View::Recordings, tr("Recordings"))];
+    if voices::on(ui) {
+        views.push((View::Voices, tr("Voices")));
+    }
+    views.push((View::Settings, tr("Settings")));
+    let selected = views
+        .iter()
+        .position(|(view, _)| *view == ui.meetings.view)
+        .unwrap_or(0);
+    let labels: Vec<_> = views.iter().map(|(_, label)| *label).collect();
     Some(segmented_tx(
         p,
         "meetings-view",
         tr("View"),
-        &views,
+        &labels,
         selected,
-        |ui: &mut Ui, index: usize, tx: &mut Tx| {
-            select_view(
-                ui,
-                if index == 0 {
-                    View::Recordings
-                } else {
-                    View::Settings
-                },
-                tx,
-            );
-        },
+        move |ui, index, tx| select_view(ui, views[index].0, tx),
     ))
 }
 
@@ -650,6 +646,7 @@ pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
         tx.settle();
         ui.leave_pane();
         ui.meetings.view = view;
+        ui.meetings.voices = voices::Review::default();
         ui.meetings.renaming = None;
         ui.meetings.tagging = None;
     }

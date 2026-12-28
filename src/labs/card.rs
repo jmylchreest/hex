@@ -501,7 +501,7 @@ impl Feature {
                 "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
             }
             Self::VoiceRecognition => {
-                "Recognise recurring voices with CAM++. Store encrypted voiceprints locally for new and past meetings. Review voices in Meetings"
+                "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device."
             }
             Self::SpeakerVoiceNames => {
                 "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them"

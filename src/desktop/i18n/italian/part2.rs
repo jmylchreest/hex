@@ -3,7 +3,7 @@
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Voice recognition", "Riconoscimento delle voci"),
-    ("Recognise recurring voices with CAM++. Store encrypted voiceprints locally for new and past meetings. Review voices in Meetings", "Riconosci le voci ricorrenti con CAM++. Salva localmente le impronte vocali crittografate delle riunioni nuove e passate. Controlla le voci in Riunioni"),
+    ("Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.", "Richiede Riunioni. Riconosci le voci ricorrenti nelle riunioni nuove e passate. Le impronte vocali vengono crittografate e salvate su questo dispositivo."),
     ("Standard", "Standard"),
     ("Outlined", "Contorno"),
     ("Mono", "Mono"),

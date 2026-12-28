@@ -1298,7 +1298,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Recognise recurring voices with CAM++. Store encrypted voiceprints locally for new and past meetings. Review voices in Meetings",
+      "summary": "Requires Meetings. Recognise recurring voices in new and past meetings. Voiceprints are encrypted and stored on this device.",
       "title": "Voice recognition"
     },
     {

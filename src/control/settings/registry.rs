@@ -1246,7 +1246,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.voice_recognition",
         Kind::Bool,
-        "Labs: recognise recurring voices using encrypted local voiceprints from past and new meetings",
+        "Labs: recognise recurring voices using encrypted local voiceprints from past and new meetings. Requires Meetings.",
     ),
     key(
         "labs.speaker_voice_names",

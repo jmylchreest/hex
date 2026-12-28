@@ -1,6 +1,6 @@
 # Voice recognition (experimental)
 
-Enable **Labs → Voice recognition** to recognise recurring voices on the
+Turn on **Meetings** first. Then enable **Labs → Voice recognition** to recognise recurring voices on the
 remote track of recorded meetings and imported audio. Hex uses the same
 on-demand CAM++ model as speaker diarization. The switch leaves your existing
 diarization and call-app naming preferences unchanged.
