@@ -5,12 +5,15 @@ use crate::meeting::voices::{self as library, Edit};
 #[derive(Default)]
 pub(super) struct Review {
     voice: Option<u64>,
+    search: TextEdit,
+    manage: bool,
     draft: TextEdit,
     selected: Option<usize>,
     confirm: bool,
     offset: usize,
     rev: (bool, u64),
     failed: bool,
+    busy: bool,
 }
 pub(super) fn poll(ui: &mut Ui) -> bool {
     if ui.meetings.view == View::Voices && !on(ui) {
@@ -21,12 +24,18 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     let state = &mut ui.meetings.voices;
     let rev = library::revision();
     let failed = library::failed();
+    let busy = library::busy();
     if state.rev == rev && state.failed == failed {
+        if state.busy != busy {
+            state.busy = busy;
+            return true;
+        }
         return false;
     }
     if !rev.0 {
         *state = Review::default();
     }
+    state.busy = busy;
     state.rev = rev;
     state.failed = failed;
     state.selected = None;
@@ -44,9 +53,15 @@ pub(super) fn on(ui: &Ui) -> bool {
     crate::labs::Feature::VoiceRecognition.on(&ui.settings)
 }
 fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
+    let search = if ui.meetings.view == View::Voices {
+        std::mem::take(&mut ui.meetings.voices.search)
+    } else {
+        TextEdit::default()
+    };
     ui.meetings.view = View::Voices;
     ui.meetings.voices = Review {
         voice: Some(id),
+        search,
         selected: sample,
         rev: library::revision(),
         ..Default::default()
@@ -120,36 +135,159 @@ fn play(ui: &Ui, p: Paint, index: usize) -> El {
 pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
     let state = &ui.meetings.voices;
     let rev = library::revision().1;
-    let mut body = page(p, "voice-library").child(body_heading(p, "title", tr("Voices")));
-    let back = action(p, "voice-back", tr("Back"), |ui| {
-        let state = &mut ui.meetings.voices;
-        if state.selected.take().is_none() && state.voice.take().is_none() {
-            ui.meetings.view = View::Recordings;
-        }
-        state.offset = 0;
-        state.confirm = false;
-    });
-    let render = |body| {
-        (
-            (p.refined || state.voice.is_some())
-                .then_some(back)
-                .into_iter()
-                .collect(),
-            super::super::settings_body(p, "voice-scroll", body),
-        )
-    };
-    if library::failed() {
-        body = body.child(
-            text(tr(
-                "Voice library unavailable. Check your system keyring and disk space.",
-            ))
-            .key("error")
-            .wrap(),
+    let mut actions = Vec::new();
+    if p.refined {
+        actions.push(action(p, "voice-back", tr("Back"), |ui| {
+            ui.meetings.view = View::Recordings
+        }));
+    }
+    actions.push(recording_action(ui, p));
+    let search = TextInput::new(&state.search)
+        .label(tr("Search voices"))
+        .placeholder(tr("Search voices"))
+        .width(None)
+        .leading_icon(p.k.glyph.search)
+        .on_edit(|ui: &mut Ui| &mut ui.meetings.voices.search)
+        .build(p.k)
+        .key("voice-search");
+    let mut list = col().key("voice-list").label(tr("Voices"));
+    let book = library::snapshot().unwrap_or_default();
+    let query = state.search.text.trim().to_lowercase();
+    let mut grouped = std::collections::BTreeMap::<u64, Vec<usize>>::new();
+    for (i, s) in book.samples.iter().enumerate() {
+        grouped.entry(s.voice).or_default().push(i);
+    }
+    let visible: Vec<_> = book
+        .names
+        .iter()
+        .filter(|(_, name)| name.to_lowercase().contains(&query))
+        .collect();
+    let chosen = state
+        .voice
+        .filter(|id| visible.iter().any(|(v, _)| *v == id))
+        .or_else(|| visible.first().map(|(v, _)| **v));
+    for (position, &(&id, name)) in visible.iter().enumerate() {
+        let Some(indices) = grouped.get(&id) else {
+            continue;
+        };
+        let count = indices
+            .iter()
+            .map(|&i| &book.samples[i].meeting)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let pending = indices
+            .iter()
+            .filter(|&&i| !book.samples[i].confirmed)
+            .count();
+        let meta = if pending > 0 {
+            format!(
+                "{} · {} {}",
+                if count == 1 {
+                    tr("1 meeting").to_owned()
+                } else {
+                    tr_fill("{} meetings", &count.to_string())
+                },
+                pending,
+                tr("to review")
+            )
+        } else {
+            tr("Confirmed").to_owned()
+        };
+        list = list.child(
+            ld::item_with_icon(
+                p,
+                Item {
+                    key: format!("voice-{id}"),
+                    title: name.clone(),
+                    meta,
+                    meta_ink: None,
+                    time: String::new(),
+                    hover: Vec::new(),
+                    selected: chosen == Some(id),
+                },
+                Some(&super::super::icons::MIC),
+                move |ui: &mut Ui| choose(ui, id, None),
+            )
+            .position_in_set(position + 1, visible.len()),
         );
     }
-    let Some(book) = library::snapshot() else {
-        return render(body);
+    let column = ld::list_column(p, search, "voice-list-scroll", list);
+    let render = |detail| (actions, ld::body(p, "voice-library", column, detail));
+    if library::failed() {
+        return render(ld::empty_state(
+            p,
+            "voice-error",
+            ld::HISTORY_ICON,
+            tr("Voice library unavailable"),
+            Some(tr("Check your system keyring and disk space.")),
+        ));
+    }
+    let Some(id) = chosen else {
+        let (title, help) = if !query.is_empty() {
+            (tr("No matching voices"), None)
+        } else if library::busy() {
+            (tr("Analysing recordings…"), None)
+        } else if ui.meetings.meetings.is_empty() {
+            (
+                tr("No voices yet"),
+                Some(tr("Record a meeting to discover voices.")),
+            )
+        } else {
+            (
+                tr("No voice samples yet"),
+                Some(tr(
+                    "Check microphone recognition in Settings or try a longer recording with clear speech.",
+                )),
+            )
+        };
+        return render(ld::empty_state(
+            p,
+            "voice-empty",
+            ld::HISTORY_ICON,
+            title,
+            help,
+        ));
     };
+    let name = &book.names[&id];
+    let mut body = col()
+        .key("voice-body")
+        .gap(16.)
+        .pt(4.)
+        .pb(16.)
+        .child(ld::card_title(p, name));
+    let selected = state
+        .selected
+        .filter(|&i| book.samples.get(i).is_some_and(|s| s.voice == id));
+    let mut tools = vec![];
+    if selected.is_some() {
+        tools.push(action(p, "close-review", tr("Back"), move |ui| {
+            choose(ui, id, None)
+        }));
+    } else {
+        tools.push(action(
+            p,
+            "manage-voice",
+            if state.manage {
+                tr("Done")
+            } else {
+                tr("Manage")
+            },
+            move |ui| {
+                let state = &mut ui.meetings.voices;
+                state.voice = Some(id);
+                state.manage = !state.manage;
+                state.confirm = false;
+                state.draft = TextEdit::default();
+            },
+        ));
+    }
+    let total = grouped.get(&id).map_or(0, Vec::len);
+    let sample_count = if total == 1 {
+        tr("1 sample").to_owned()
+    } else {
+        tr_fill("{} samples", &total.to_string())
+    };
+    let meta = vec![ld::meta_text(p, &sample_count)];
     let line = |key: &str| row().key(key.to_owned()).gap(8.);
     let label = |s: String| {
         text(s)
@@ -158,72 +296,72 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             .color(p.text())
             .wrap()
     };
-    if let Some(id) = state.voice
-        && let Some(name) = book.names.get(&id)
-    {
-        body = body.child(label(name.clone()));
-        if let Some(i) = state.selected
-            && let Some(s) = book.samples.get(i)
-        {
-            if let Some(meeting) = ui.meetings.meeting(&s.meeting) {
+    if let Some(i) = selected {
+        let s = &book.samples[i];
+        if let Some(meeting) = ui.meetings.meeting(&s.meeting) {
+            body = body.child(
+                text(format!(
+                    "{} · {}",
+                    meeting.title,
+                    crate::meeting::format_duration(s.start)
+                ))
+                .key("meeting")
+                .font(p.k.ty.small)
+                .color(p.muted())
+                .wrap(),
+            );
+            if let Some(turn) = meeting.turns().iter().find(|turn| {
+                turn.mine == s.microphone
+                    && turn
+                        .entries
+                        .iter()
+                        .any(|e| e.start_ms < s.end && e.end_ms > s.start)
+            }) {
                 body = body.child(
-                    text(format!("{} · {}", meeting.title, length(s.start)))
-                        .key("meeting")
-                        .font(p.k.ty.small)
-                        .color(p.muted())
+                    text(turn.text.clone())
+                        .key("excerpt")
+                        .font(p.k.ty.body)
+                        .color(p.text())
                         .wrap(),
                 );
-                if let Some(turn) = meeting.turns().iter().find(|turn| {
-                    turn.mine == s.microphone
-                        && turn
-                            .entries
-                            .iter()
-                            .any(|e| e.start_ms < s.end && e.end_ms > s.start)
-                }) {
-                    body = body.child(
-                        text(turn.text.clone())
-                            .key("excerpt")
-                            .font(p.k.ty.body)
-                            .color(p.text())
-                            .wrap(),
-                    );
+            }
+        }
+        body = body.child(
+            line("compare")
+                .child(play(ui, p, i))
+                .child(action(p, "yes", tr("Confirm"), move |_| {
+                    library::change(Edit::Assign(i, id), rev)
+                }))
+                .child(action(p, "new", tr("New voice"), move |_| {
+                    library::change(Edit::Separate(i), rev)
+                }))
+                .child(action(p, "ignore", tr("Ignore overlap"), move |_| {
+                    library::change(Edit::Ignore(i), rev)
+                })),
+        );
+        body = body.child(body_heading(p, "assign", tr("Compare and reassign")));
+        for (&other, n) in &book.names {
+            let example = book
+                .samples
+                .iter()
+                .enumerate()
+                .find(|(j, x)| *j != i && x.voice == other);
+            let Some((j, _)) = example else { continue };
+            let mut r = line(&format!("compare-{other}"))
+                .child(play(ui, p, j))
+                .child(label(n.clone()));
+            if other != id {
+                r = r.child(action(p, "assign", tr("Assign"), move |_| {
+                    library::change(Edit::Assign(i, other), rev)
+                }));
+                if s.candidate == Some(other) {
+                    r = r.child(text(tr("Suggested")).key("hint"));
                 }
             }
-            body = body.child(
-                line("compare")
-                    .child(play(ui, p, i))
-                    .child(action(p, "yes", tr("Confirm"), move |_| {
-                        library::change(Edit::Assign(i, id), rev)
-                    }))
-                    .child(action(p, "new", tr("New voice"), move |_| {
-                        library::change(Edit::Separate(i), rev)
-                    }))
-                    .child(action(p, "ignore", tr("Ignore overlap"), move |_| {
-                        library::change(Edit::Ignore(i), rev)
-                    })),
-            );
-            body = body.child(body_heading(p, "assign", tr("Compare and reassign")));
-            for (&other, n) in &book.names {
-                let example = book
-                    .samples
-                    .iter()
-                    .enumerate()
-                    .find(|(j, x)| *j != i && x.voice == other);
-                let Some((j, _)) = example else { continue };
-                let mut r = line(&format!("compare-{other}"))
-                    .child(play(ui, p, j))
-                    .child(label(n.clone()));
-                if other != id {
-                    r = r.child(action(p, "assign", tr("Assign"), move |_| {
-                        library::change(Edit::Assign(i, other), rev)
-                    }));
-                    if s.candidate == Some(other) {
-                        r = r.child(text(tr("Suggested")).key("hint"));
-                    }
-                }
-                body = body.child(r);
-            }
-        } else {
+            body = body.child(r);
+        }
+    } else {
+        if state.manage && state.voice == Some(id) {
             body = body.child(
                 line("rename")
                     .child(
@@ -258,56 +396,6 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                         },
                     )),
             );
-            let samples: Vec<_> = book
-                .samples
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.voice == id)
-                .collect();
-            for &(i, s) in samples.iter().skip(state.offset).take(20) {
-                let title = ui
-                    .meetings
-                    .meeting(&s.meeting)
-                    .map_or(s.meeting.as_str(), |m| m.title.as_str());
-                let mut r = line(&format!("sample-{i}"))
-                    .child(play(ui, p, i))
-                    .child(action(
-                        p,
-                        "review",
-                        if s.confirmed {
-                            tr("Confirmed")
-                        } else {
-                            tr("Review")
-                        },
-                        move |ui| choose(ui, id, Some(i)),
-                    ))
-                    .child(label(format!(
-                        "{} · {} · {}",
-                        length(s.start),
-                        if s.microphone {
-                            tr("Microphone")
-                        } else {
-                            tr("System audio")
-                        },
-                        title
-                    )));
-                if let Some(suggestion) = s.suggestion.clone() {
-                    r = r.child(action(p, "suggestion", &suggestion.clone(), move |_| {
-                        library::change(Edit::Rename(id, suggestion.clone()), rev)
-                    }));
-                }
-                body = body.child(r);
-            }
-            if samples.len() > state.offset + 20 {
-                body = body.child(action(p, "more", tr("Next"), |ui| {
-                    ui.meetings.voices.offset += 20
-                }));
-            }
-            if state.offset > 0 {
-                body = body.child(action(p, "prev", tr("Previous"), |ui| {
-                    ui.meetings.voices.offset -= 20
-                }));
-            }
             if book.names.len() > 1 {
                 body = body.child(body_heading(p, "merge-title", tr("Merge this voice into")));
                 for (&other, n) in &book.names {
@@ -320,46 +408,105 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                 }
             }
         }
-    } else {
-        let clips = book.clips;
-        body = body.child(action(
-            p,
-            "samples",
-            if clips {
-                tr("Stop saving and erase voice clips")
-            } else {
-                tr("Keep up to three clips per voice after audio expires")
-            },
-            move |_| library::change(Edit::Clips(!clips), rev),
-        ));
-        body=body.child(text(tr("Play uses the meeting recording or a saved clip. Turn off Voice recognition to delete the library.")).key("help").wrap());
-        if book.names.is_empty() {
-            body = body
-                .child(text(tr("Waiting for clear speech in finished meetings…")).key("waiting"));
+        let samples: Vec<_> = book
+            .samples
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.voice == id)
+            .collect();
+        let mut previous = None;
+        let mut rows = samples;
+        rows.sort_by_key(|(_, s)| (std::cmp::Reverse(&s.meeting), s.start));
+        let offset = if state.voice == Some(id) {
+            state.offset
+        } else {
+            0
+        };
+        for &(i, s) in rows.iter().skip(offset).take(20) {
+            let title = ui
+                .meetings
+                .meeting(&s.meeting)
+                .map_or(s.meeting.as_str(), |m| m.title.as_str());
+            if previous != Some(&s.meeting) {
+                previous = Some(&s.meeting);
+                if let Some(m) = ui.meetings.meeting(&s.meeting) {
+                    let meeting_id = s.meeting.clone();
+                    body = body.child(
+                        line(&format!("meeting-{i}"))
+                            .child(action(p, "open", title, move |ui| {
+                                ui.meetings.search = TextEdit::default();
+                                ui.meetings.select(meeting_id.clone());
+                                ui.meetings.view = View::Recordings;
+                            }))
+                            .child(ld::meta_text(p, &m.day)),
+                    );
+                } else {
+                    body = body.child(body_heading(p, &format!("past-{i}"), tr("Saved clips")));
+                }
+            }
+            let mut r = line(&format!("sample-{i}"))
+                .child(play(ui, p, i))
+                .child(action(
+                    p,
+                    "review",
+                    if s.confirmed {
+                        tr("Confirmed")
+                    } else {
+                        tr("Review")
+                    },
+                    move |ui| choose(ui, id, Some(i)),
+                ))
+                .child(label(format!(
+                    "{} · {}",
+                    crate::meeting::format_duration(s.start),
+                    if s.microphone {
+                        tr("Microphone")
+                    } else {
+                        tr("System audio")
+                    }
+                )));
+            if let Some(suggestion) = s.suggestion.clone() {
+                r = r.child(action(p, "suggestion", &suggestion.clone(), move |_| {
+                    library::change(Edit::Rename(id, suggestion.clone()), rev)
+                }));
+            }
+            let mut block = col().key(format!("block-{i}")).gap(6.).child(r);
+            if let Some(m) = ui.meetings.meeting(&s.meeting)
+                && let Some(t) = m.turns().iter().find(|t| {
+                    t.mine == s.microphone
+                        && t.entries
+                            .iter()
+                            .any(|e| e.start_ms < s.end && e.end_ms > s.start)
+                })
+            {
+                block = block.child(
+                    text(t.text.clone())
+                        .font(p.k.ty.body)
+                        .color(p.text())
+                        .truncate()
+                        .key("preview"),
+                );
+            }
+            body = body.child(block);
         }
-        for (&id, n) in &book.names {
-            let samples: Vec<_> = book
-                .samples
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.voice == id)
-                .collect();
-            let Some(&(i, _)) = samples.first() else {
-                continue;
-            };
-            let count = samples.iter().filter(|(_, s)| !s.confirmed).count();
-            body = body.child(
-                line(&format!("voice-{id}"))
-                    .child(play(ui, p, i))
-                    .child(action(p, "select", n, move |ui| choose(ui, id, None)))
-                    .child(label(format!(
-                        "{} · {} {}",
-                        samples.len(),
-                        count,
-                        tr("to review")
-                    ))),
-            );
+        if rows.len() > offset + 20 {
+            body = body.child(action(p, "more", tr("Next"), move |ui| {
+                ui.meetings.voices.voice = Some(id);
+                ui.meetings.voices.offset += 20
+            }));
+        }
+        if offset > 0 {
+            body = body.child(action(p, "prev", tr("Previous"), |ui| {
+                ui.meetings.voices.offset -= 20
+            }));
         }
     }
-    render(body)
+    render(
+        col()
+            .key("voice-detail")
+            .grow(1.)
+            .shrink()
+            .child(ld::utility_bar(meta, tools))
+            .child(ld::card_scroll(p, "voice-scroll", body)),
+    )
 }

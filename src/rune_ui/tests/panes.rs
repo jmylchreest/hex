@@ -4750,9 +4750,20 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     rt.state.settings.labs.voice_recognition = true;
     refresh(&mut rt);
     assert!(rt.find("voices").is_none());
+    use crate::meeting::voices;
+    voices::show_fixture(Some(voices::review_fixture()));
     tap(&mut rt, "meetings-view/segment1");
     assert_eq!(rt.state.meetings.view, meetings::View::Voices);
+    assert!(rt.find("voice-detail").is_some());
+    assert!(rt.find("listen-0").is_some());
+    tap(&mut rt, "voice-2");
+    assert!(rt.find("listen-1").is_some());
+    tap(&mut rt, "review");
+    assert!(rt.find("yes").is_some());
+    voices::show_fixture(None);
     assert!(rt.find("voice-library").is_some());
+    assert!(rt.find("voice-search").is_some());
+    assert!(rt.find("stop-meeting").is_some());
     assert!(rt.find("voice-back").is_none());
     tap(&mut rt, "meetings-view/segment2");
     assert_eq!(rt.state.meetings.view, meetings::View::Settings);
@@ -4762,6 +4773,19 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     rt.state.settings.labs.voice_recognition = false;
     refresh(&mut rt);
     assert!(rt.find("voices").is_none());
+}
+
+#[test]
+fn voice_recognition_can_start_a_recording_from_voices() {
+    let mut rt = runtime("meetings-empty", true, PANE_SIZE);
+    rt.state.settings.labs.voice_recognition = true;
+    refresh(&mut rt);
+    tap(&mut rt, "meetings-view/segment1");
+    tap(&mut rt, "start-meeting");
+    assert_eq!(
+        asked(&rt),
+        [PlatformRequest::Meeting(MeetingRequest::Start)]
+    );
 }
 
 #[test]

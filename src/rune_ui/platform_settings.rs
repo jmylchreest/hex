@@ -574,6 +574,14 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             .into(),
         );
         if Feature::VoiceRecognition.on(&ui.settings) {
+            if let Some(book) = crate::meeting::voices::snapshot() {
+                let clips = book.clips;
+                let revision = crate::meeting::voices::revision().1;
+                recording.push(icon_toggle_row(p,"meeting-voice-clips",&icons::TAG,
+                    tr("Keep voice clips"),
+                    tr("Keep up to three samples per voice after recordings expire. Turning this off erases saved clips."),
+                    clips,move |_:&mut Ui|crate::meeting::voices::change(crate::meeting::voices::Edit::Clips(!clips),revision)).into());
+            }
             recording.push(icon_toggle_row(p, "meeting-voice-microphone", &icons::MIC,
                 tr("Recognise voices on the microphone"),
                 tr("Use microphone audio from new and saved meetings to create encrypted voiceprints on this device"),

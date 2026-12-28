@@ -26,16 +26,23 @@ Previously collected samples remain until forgotten or the library is deleted.
 ## Review a voice
 
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
-2. Play an excerpt and use Rename, or select the name suggested from the
+2. Play an excerpt and use **Manage → Rename**, or select the name suggested from the
    original transcript. Renaming affects the whole voice.
 3. Choose Review on a sample or Review voice on a transcript turn. Compare
    the selected segment with another example. Confirm it, assign it to another
    voice, split it into a new voice, or ignore overlapping speech.
-4. Merge duplicate voices only after listening to both. A merge moves all
+4. Use **Manage** to merge duplicate voices only after listening to both. A merge moves all
    samples to the destination nickname. There is no one-click undo.
 5. Search Meetings for a nickname to find labelled turns.
 
-A segment is a clean window of 1.5 to 4 seconds. A displayed transcript turn
+Hex uses clear segments of 1.5 to 4 seconds for automatic matching. On the
+microphone track, it also groups additional excerpts of 0.8 to 5 seconds
+within each meeting for review. These groups can split a speaker or combine
+different speakers. Only confirmed examples from this extra pass can guide
+matching in other meetings. Hex checks previously indexed microphone recordings
+once for missed speech while their audio is available.
+
+A displayed transcript turn
 can contain several windows. Review voice opens the first matching window.
 Use the voice's sample list for the others. If windows disagree on a line,
 Hex avoids automatically naming that line.
@@ -48,7 +55,7 @@ credential store. On Linux this requires an unlocked Secret Service. There
 is no plaintext biometric fallback. If the key is lost, the library cannot
 be restored from its file alone.
 
-Clip retention is off by default. Playback uses the recording while available.
+**Meetings → Settings → Keep voice clips** is off by default. Playback uses the recording while available.
 Opting into clips saves up to three excerpts per voice separately from meeting
 audio. These can outlive deletion of the recording. Turn clip retention off
 to erase the saved excerpts. Deleting a meeting does not forget a voice.

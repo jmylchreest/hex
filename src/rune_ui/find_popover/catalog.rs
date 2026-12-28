@@ -620,6 +620,7 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
     .about(tr("Floating pill while a meeting records"))
     .keywords("pill hud overlay floating recording");
     if Feature::VoiceRecognition.on(&ui.settings) {
+        c.add(m,"meeting-voice-clips",recording,tr_both("Keep voice clips")).about(tr("Keep up to three samples per voice after recordings expire. Turning this off erases saved clips.")).keywords("samples voice recognition audio");
         c.add(m,"meeting-voice-microphone",recording,tr_both("Recognise voices on the microphone"))
             .about(tr("Use microphone audio from new and saved meetings to create encrypted voiceprints on this device"))
             .keywords("voice recognition microphone fingerprinting speaker");

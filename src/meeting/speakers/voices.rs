@@ -18,6 +18,7 @@ use std::{
 };
 use zeroize::Zeroize;
 mod confirmed;
+mod discovery;
 mod store;
 pub(crate) use store::exists;
 
@@ -30,6 +31,8 @@ pub struct Sample {
     pub end: u64,
     pub voice: u64,
     pub confirmed: bool,
+    #[serde(default)]
+    review_only: bool,
     pub suggestion: Option<String>,
     vector: Vec<f32>,
     clip: Vec<i16>,
@@ -54,6 +57,8 @@ pub struct Book {
     indexed: BTreeSet<String>,
     #[serde(default)]
     indexed_mic: BTreeSet<String>,
+    #[serde(default)]
+    discovered_mic: BTreeSet<String>,
     next: u64,
     model: String,
 }
@@ -70,7 +75,7 @@ pub enum Edit {
 impl Book {
     fn processed(&self, id: &str, microphone: bool) -> bool {
         if microphone {
-            self.indexed_mic.contains(id)
+            self.discovered_mic.contains(id)
         } else {
             self.indexed.contains(id)
         }
@@ -103,7 +108,7 @@ impl Book {
             .map(|s| s.voice)
             .collect();
         for s in &self.samples {
-            if !s.confirmed && !seen.insert(s.voice) {
+            if !s.confirmed && (s.review_only || !seen.insert(s.voice)) {
                 continue;
             }
             let score = s.vector.iter().zip(v).map(|(a, b)| a * b).sum::<f32>();
@@ -252,6 +257,9 @@ pub fn revision() -> (bool, u64) {
 }
 pub fn snapshot() -> Option<Arc<Book>> {
     BOOK.lock().ok()?.clone()
+}
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Relaxed)
 }
 pub fn failed() -> bool {
     ERROR.load(Ordering::Relaxed)
@@ -450,14 +458,14 @@ fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], micro
         return;
     };
 
-    let seeds = seeds::extract_seeds(
-        entries,
-        &[],
-        &engine,
-        &mut wav,
-        &mut SessionVoiceCache::default(),
-        Instant::now() + Duration::from_secs(90),
-    );
+    let mut cache = SessionVoiceCache::default();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let seeds = seeds::extract_seeds(entries, &[], &engine, &mut wav, &mut cache, deadline);
+    let extra = if microphone {
+        discovery::collect(entries, &seeds, &engine, &mut wav, &mut cache, deadline)
+    } else {
+        Vec::new()
+    };
     let _lock = WRITER.lock().unwrap();
     if !enabled(microphone) || crate::desktop::process_exit::quitting() {
         return;
@@ -472,24 +480,42 @@ fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], micro
         return;
     }
     book.model = model::CAMPPLUS.sha256.into();
-    if microphone {
-        book.indexed_mic.insert(id.to_owned());
+    // Older libraries already processed the strict seeds. Never replay
+    // those edits (including ignored samples) during the one-time upgrade.
+    let add_seeds = if microphone {
+        book.discovered_mic.insert(id.to_owned());
+        book.indexed_mic.insert(id.to_owned())
     } else {
-        book.indexed.insert(id.to_owned());
-    }
-    for seed in seeds {
-        let start = seed.span.start_ms();
-        let end = seed.span.end_ms();
-        let vector = seed.embedding.as_slice().to_vec();
-        let (matched, candidate) = book.rank(&vector);
+        book.indexed.insert(id.to_owned())
+    };
+    let strict = seeds
+        .iter()
+        .filter(|_| add_seeds)
+        .map(|s| (s.span.start_ms(), s.span.end_ms(), &s.embedding, false));
+    let review = extra.iter().map(|(a, b, v)| (*a, *b, v, true));
+    for (start, end, embedding, review_only) in strict.chain(review) {
+        if review_only
+            && book
+                .samples
+                .iter()
+                .any(|s| s.meeting == id && s.microphone && s.start < end && s.end > start)
+        {
+            continue;
+        }
+        let vector = embedding.as_slice().to_vec();
+        let (matched, candidate) = if review_only {
+            (discovery::group(&book, id, &vector), None)
+        } else {
+            book.rank(&vector)
+        };
         let voice = matched.unwrap_or_else(|| book.create());
         let suggestion = entries
             .iter()
             .find(|e| {
                 !microphone
                     && e.source == MeetingSource::System
-                    && e.start_ms <= seed.span.middle_ms()
-                    && e.end_ms > seed.span.middle_ms()
+                    && e.start_ms <= (start + (end - start) / 2)
+                    && e.end_ms > (start + (end - start) / 2)
             })
             .and_then(|e| speakers.name(e.speaker.as_ref()?))
             .map(|n| n.as_str().to_owned());
@@ -512,6 +538,7 @@ fn index_track(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], micro
             end,
             voice,
             confirmed: false,
+            review_only,
             suggestion,
             vector,
             clip,
@@ -575,6 +602,33 @@ pub fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [TranscriptEntry
     }
 }
 #[cfg(test)]
+pub(crate) fn review_fixture() -> Book {
+    let mut b = Book::default();
+    for vector in [vec![1., 0.], vec![0., 1.]] {
+        let voice = b.create();
+        b.samples.push(Sample {
+            meeting: "example".into(),
+            microphone: true,
+            start: 1000,
+            end: 2100,
+            voice,
+            confirmed: false,
+            review_only: true,
+            suggestion: None,
+            vector,
+            clip: vec![1],
+            candidate: None,
+        });
+    }
+    b
+}
+
+#[cfg(test)]
+pub(crate) fn show_fixture(book: Option<Book>) {
+    publish(book);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -588,6 +642,20 @@ mod tests {
         assert_eq!(track(true), "microphone.wav");
     }
     #[test]
+    fn short_turns_group_locally_until_confirmed() {
+        let mut b = review_fixture();
+        assert_eq!(discovery::group(&b, "example", &[0.92, 0.2]), Some(1));
+        assert_eq!(discovery::group(&b, "other", &[1., 0.]), None);
+        assert_eq!(b.rank(&[1., 0.]), (None, None));
+        b.edit(Edit::Assign(0, 1));
+        assert_eq!(b.rank(&[1., 0.]), (Some(1), None));
+        b.indexed_mic.insert("example".into());
+        assert!(!b.processed("example", true));
+        b.discovered_mic.insert("example".into());
+        b.edit(Edit::Ignore(1));
+        assert!(b.processed("example", true));
+    }
+    #[test]
     fn matching_and_corrections() {
         let mut b = Book::default();
         for v in [vec![1., 0.], vec![0., 1.]] {
@@ -599,6 +667,7 @@ mod tests {
                 end: 1800,
                 voice,
                 confirmed: false,
+                review_only: false,
                 suggestion: None,
                 vector: v,
                 clip: vec![1],
