@@ -94,7 +94,7 @@ pub(super) fn card(
         menu = menu.item(
             MenuItem::new(tr_fill("Rename voice to {}", &name)).on_select(move |ui: &mut Ui| {
                 ui.open = None;
-                library::change(Edit::Rename(id, name.clone()), rev)
+                manage::save(ui, Edit::Rename(id, name.clone()))
             }),
         );
     }

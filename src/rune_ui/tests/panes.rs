@@ -4752,6 +4752,10 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     assert!(rt.find("voices").is_none());
     use crate::meeting::voices;
     let mut book = voices::review_fixture();
+    book.names.insert(
+        2,
+        "A very long example display name that must fit beside a preview".into(),
+    );
     for (s, start) in book.samples.iter_mut().zip([31000, 20000]) {
         s.meeting = "preview-notes".into();
         s.start = start;
@@ -4772,6 +4776,21 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     assert!(rt.find("voice-progress").is_some());
     assert!(rt.find("confirm-sample").is_some());
     assert!(rt.find("listen-0").is_some());
+    tap(&mut rt, "manage-voice");
+    for key in [
+        "nickname",
+        "rename",
+        "forget",
+        "reset-colour",
+        "listen-1",
+        "merge-2",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    tap(&mut rt, "forget");
+    assert!(rt.find("delete").is_some());
+    tap(&mut rt, "cancel");
+    tap(&mut rt, "manage-voice");
     tap(&mut rt, "voice-2");
     assert!(rt.find("listen-1").is_some());
     assert!(rt.find("review").is_none());

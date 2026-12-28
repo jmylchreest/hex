@@ -1,6 +1,7 @@
 //! Review persistent identities without modifying the original transcript.
 use super::*;
 mod clips;
+mod manage;
 pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit};
 
@@ -10,6 +11,8 @@ pub(super) struct Review {
     search: TextEdit,
     manage: bool,
     draft: TextEdit,
+    hue: Option<u16>,
+    save_state: (bool, bool),
     selected: Option<usize>,
     confirm: bool,
     offset: usize,
@@ -29,11 +32,17 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     let failed = library::failed();
     let activity = library::progress();
     let playing = library::playing();
+    let saving = (library::saving(), library::save_failed());
+    let save_changed = state.save_state != saving;
+    state.save_state = saving;
+    if saving.1 {
+        state.hue = None;
+    }
     if state.rev == rev && state.failed == failed {
         let changed = state.activity != activity || state.playing != playing;
         state.activity = activity;
         state.playing = playing;
-        return changed;
+        return changed || save_changed;
     }
     if !rev.0 {
         *state = Review::default();
@@ -236,7 +245,12 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         .key("voice-search");
     let mut list = col().key("voice-list").label(tr("Voices"));
     let book = library::snapshot().unwrap_or_default();
-    let colours = speakers::palette(p, &book);
+    let mut colours = speakers::palette(p, &book);
+    if state.manage
+        && let (Some(id), Some(h)) = (state.voice, state.hue)
+    {
+        colours.insert(id, speakers::colour(p, h));
+    }
     let query = state.search.text.trim().to_lowercase();
     let mut grouped = std::collections::BTreeMap::<u64, Vec<usize>>::new();
     for (i, s) in book.samples.iter().enumerate() {
@@ -356,6 +370,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             choose(ui, id, None)
         }));
     } else {
+        let current = name.clone();
         tools.push(action(
             p,
             "manage-voice",
@@ -365,11 +380,19 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 tr("Manage")
             },
             move |ui| {
+                if ui.meetings.voices.manage {
+                    if crate::meeting::SpeakerName::parse(&ui.meetings.voices.draft.text).is_none()
+                    {
+                        return;
+                    }
+                    manage::rename(ui, id);
+                }
                 let state = &mut ui.meetings.voices;
                 state.voice = Some(id);
                 state.manage = !state.manage;
                 state.confirm = false;
-                state.draft = TextEdit::default();
+                state.draft = TextEdit::new(current.clone());
+                state.hue = None;
             },
         ));
     }
@@ -379,7 +402,22 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     } else {
         tr_fill("{} samples", &total.to_string())
     };
-    let meta = vec![ld::meta_text(p, &sample_count)];
+    let mut meta = vec![ld::meta_text(p, &sample_count)];
+    if library::saving() {
+        meta.push(
+            text(tr("Saving…"))
+                .key("saving")
+                .font(p.k.ty.small)
+                .color(p.muted()),
+        );
+    } else if library::save_failed() {
+        meta.push(
+            text(tr("Save failed. Try again."))
+                .key("save-failed")
+                .font(p.k.ty.small)
+                .color(p.danger()),
+        );
+    }
     let line = |key: &str| row().key(key.to_owned()).gap(8.).flex_wrap().center_y();
     let label = |s: String| {
         text(s)
@@ -448,40 +486,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         }
     } else {
         if state.manage && state.voice == Some(id) {
-            body = body.child(
-                line("rename")
-                    .child(
-                        TextInput::new(&state.draft)
-                            .label(tr("Nickname"))
-                            .placeholder(tr("Nickname"))
-                            .width(Some(180.))
-                            .on_edit(|ui: &mut Ui| &mut ui.meetings.voices.draft)
-                            .build(p.k)
-                            .key("nickname"),
-                    )
-                    .child(action(p, "rename", tr("Rename"), move |ui| {
-                        library::change(
-                            Edit::Rename(id, ui.meetings.voices.draft.text.clone()),
-                            rev,
-                        )
-                    }))
-                    .child(action(
-                        p,
-                        "forget",
-                        if state.confirm {
-                            tr("Confirm deletion")
-                        } else {
-                            tr("Forget voice")
-                        },
-                        move |ui| {
-                            if ui.meetings.voices.confirm {
-                                library::change(Edit::Forget(id), rev);
-                                ui.meetings.voices.voice = None;
-                            }
-                            ui.meetings.voices.confirm = !ui.meetings.voices.confirm;
-                        },
-                    )),
-            );
+            body = body.child(manage::editor(ui, p, id, &book, rev));
             let origins = book
                 .samples
                 .iter()
@@ -500,20 +505,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             }
             if book.names.len() > 1 {
                 body = body.child(body_heading(p, "merge-title", tr("Merge this voice into")));
-                for (&other, n) in &book.names {
-                    if other != id {
-                        body = body.child(speakers::speaker_button(
-                            p,
-                            &format!("merge-{other}"),
-                            n,
-                            colours[&other],
-                            move |ui| {
-                                library::change(Edit::Merge(id, other), rev);
-                                choose(ui, other, None)
-                            },
-                        ));
-                    }
-                }
+                body = body.child(manage::targets(ui, p, id, &book, rev, &colours));
             }
         }
         let samples: Vec<_> = book

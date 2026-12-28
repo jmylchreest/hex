@@ -31,13 +31,16 @@ Previously collected samples remain until forgotten or the library is deleted.
 ## Review a voice
 
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
-2. Play an excerpt and use **Manage → Rename**, or select the name suggested from the
-   original transcript. Renaming affects the whole voice.
+2. In **Manage**, enter a name of up to 64 characters. Press Enter, click the
+   pencil or select **Done** to save. Renaming affects the whole voice.
+   Drag **Colour** to choose a hue, or choose **Automatic** to restore the
+   original colour. Renaming does not change anyone’s colour.
 3. Play a sample and select **✓** to confirm the speaker. Select **×** to
    compare voices and choose a correction. Opening the picker leaves the
    sample unchanged. The **…** menu moves a single sample to a new or existing
    voice. **Move back** restores its previous assignment.
-4. Under **Manage**, merge duplicate voices after listening to both. In the
+4. Under **Manage**, use Play beside a possible match to hear an available
+   sample before choosing **Merge**. Hex prefers confirmed examples. In the
    destination profile, **Manage → Unmerge** restores samples still in that
    merge and leaves later moves alone. For nested merges, undo the latest
    merge first. Only moves and merges made with this version or later have

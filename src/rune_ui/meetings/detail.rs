@@ -630,7 +630,10 @@ pub(super) fn turn_line(
                         text(speaker)
                             .key("name")
                             .font(p.k.ty.small_medium)
-                            .color(ink),
+                            .color(ink)
+                            .shrink()
+                            .min_w(0.)
+                            .wrap(),
                     )
                     .child(
                         text(crate::meeting::format_duration(turn.start_ms))

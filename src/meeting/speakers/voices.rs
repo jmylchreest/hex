@@ -19,6 +19,8 @@ use std::{
 use zeroize::Zeroize;
 mod confirmed;
 mod discovery;
+mod profiles;
+pub use profiles::{save_failed, save_profile, saving};
 mod store;
 pub(crate) use store::exists;
 
@@ -82,6 +84,10 @@ impl Drop for Sample {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Book {
     pub names: BTreeMap<u64, String>,
+    #[serde(default)]
+    automatic: BTreeMap<u64, u16>,
+    #[serde(default)]
+    pub colours: BTreeMap<u64, u16>,
     pub samples: Vec<Sample>,
     pub clips: bool,
     indexed: BTreeSet<String>,
@@ -94,6 +100,7 @@ pub struct Book {
 }
 pub enum Edit {
     Rename(u64, String),
+    Colour(u64, Option<u16>),
     Assign(usize, u64),
     Separate(usize),
     Merge(u64, u64),
@@ -222,6 +229,13 @@ impl Book {
     fn edit(&mut self, edit: Edit) {
         let feedback = matches!(edit, Edit::Assign(..));
         match edit {
+            Edit::Colour(id, value) if self.names.contains_key(&id) => {
+                if let Some(hue) = value {
+                    self.colours.insert(id, hue % 360);
+                } else {
+                    self.colours.remove(&id);
+                }
+            }
             Edit::Rename(id, s) => {
                 if let (Some(name), Some(slot)) = (SpeakerName::parse(&s), self.names.get_mut(&id))
                 {
@@ -269,6 +283,8 @@ impl Book {
                 }
             }
             Edit::Forget(id) => {
+                self.colours.remove(&id);
+                self.automatic.remove(&id);
                 self.samples.retain(|s| s.voice != id);
                 for s in &mut self.samples {
                     s.history.retain(|h| h.voice != id);
@@ -319,13 +335,17 @@ pub fn busy() -> bool {
 pub fn failed() -> bool {
     ERROR.load(Ordering::Relaxed)
 }
-fn publish(book: Option<Book>) {
+fn publish(mut book: Option<Book>) {
+    if let Some(b) = book.as_mut() {
+        b.allocate_colours();
+    }
     *PREVIEW.lock().unwrap() = None;
     *BOOK.lock().unwrap() = book.map(Arc::new);
     ERROR.store(false, Ordering::Relaxed);
     REV.fetch_add(1, Ordering::Release);
 }
-fn persist(book: Book) {
+fn persist(mut book: Book) {
+    book.allocate_colours();
     if !crate::labs::voice_recognition() {
         return;
     }

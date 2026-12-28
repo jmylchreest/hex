@@ -3,48 +3,17 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn hues(book: &library::Book) -> BTreeMap<u64, u16> {
-    let mut used = BTreeMap::new();
-    let mut separation = [360u16; 360];
-    let mut by_name = BTreeMap::new();
-    for (&id, name) in &book.names {
-        let name = name.trim().to_lowercase();
-        let hue = *by_name.entry(name.clone()).or_insert_with(|| {
-            let hash = name.bytes().fold(2166136261u32, |h, b| {
-                (h ^ u32::from(b)).wrapping_mul(16777619)
-            });
-            let preferred = (hash % 360) as u16;
-            let hue = if separation[preferred as usize] >= 55 {
-                preferred
-            } else {
-                (0..360)
-                    .map(|i| (preferred + i) % 360)
-                    .max_by_key(|&h| separation[h as usize])
-                    .unwrap_or(preferred)
-            };
-            for (angle, gap) in separation.iter_mut().enumerate() {
-                let d = hue.abs_diff(angle as u16);
-                *gap = (*gap).min(d.min(360 - d));
-            }
-            hue
-        });
-        used.insert(id, hue);
-    }
-    used
+pub(super) fn colour(p: Paint, hue: u16) -> rune::Color {
+    let [l, a, b, alpha] = p.k.c.text_accent.to_oklab();
+    let chroma = a.hypot(b);
+    let (sin, cos) = (hue as f32).to_radians().sin_cos();
+    rune::Color::from_oklab_mapped([l, chroma * cos, chroma * sin, alpha])
 }
 
 pub(super) fn palette(p: Paint, book: &library::Book) -> BTreeMap<u64, rune::Color> {
-    let [l, a, b, alpha] = p.k.c.text_accent.to_oklab();
-    let chroma = a.hypot(b);
-    hues(book)
-        .into_iter()
-        .map(|(id, h)| {
-            let (sin, cos) = (h as f32).to_radians().sin_cos();
-            (
-                id,
-                rune::Color::from_oklab_mapped([l, chroma * cos, chroma * sin, alpha]),
-            )
-        })
+    book.names
+        .keys()
+        .map(|&id| (id, colour(p, book.hue(id))))
         .collect()
 }
 
@@ -55,7 +24,17 @@ pub(super) fn speaker_button(
     colour: rune::Color,
     press: impl Fn(&mut Ui) + 'static,
 ) -> El {
+    let title = name.to_owned();
     Button::new(name)
+        .help(name)
+        .label_with(move |font, ink| {
+            text(title)
+                .font(font)
+                .color(ink)
+                .max_w(180.)
+                .shrink()
+                .truncate()
+        })
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .leading(
@@ -173,12 +152,14 @@ mod tests {
     #[test]
     fn voice_recognition_colours_survive_additions() {
         let mut b = library::review_fixture();
-        let initial = hues(&b);
+        b.allocate_colours();
+        let initial = b.hue(1);
         for id in 3..=7 {
             b.names.insert(id, format!("Guest {id}"));
         }
-        let more = hues(&b);
-        assert_eq!(initial[&1], more[&1]);
+        b.allocate_colours();
+        let more: BTreeMap<_, _> = b.names.keys().map(|&id| (id, b.hue(id))).collect();
+        assert_eq!(initial, more[&1]);
         for (&id, &h) in &more {
             for (_, other) in more.range(..id) {
                 let d = h.abs_diff(*other);
