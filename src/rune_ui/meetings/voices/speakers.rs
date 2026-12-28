@@ -48,6 +48,32 @@ pub(super) fn palette(p: Paint, book: &library::Book) -> BTreeMap<u64, rune::Col
         .collect()
 }
 
+pub(super) fn speaker_button(
+    p: Paint,
+    key: &str,
+    name: &str,
+    colour: rune::Color,
+    press: impl Fn(&mut Ui) + 'static,
+) -> El {
+    Button::new(name)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .leading(
+            text("●")
+                .key("dot")
+                .color(colour)
+                .font(p.k.ty.small)
+                .a11y_hidden(),
+        )
+        .skin_with(move |mut skin| {
+            skin.ink = colour;
+            skin
+        })
+        .on_press(press)
+        .build(p.k)
+        .key(key.to_owned())
+}
+
 pub(in crate::rune_ui::meetings) struct Key {
     speakers: BTreeMap<u64, (String, rune::Color)>,
     rows: BTreeMap<usize, (u64, bool)>,
@@ -121,14 +147,13 @@ impl Key {
             .center_y()
             .flex_wrap();
         for (&id, (name, colour)) in &self.speakers {
-            bar = bar.child(
-                row()
-                    .key(format!("speaker-{id}"))
-                    .gap(4.)
-                    .center_y()
-                    .child(text("●").key("dot").color(*colour).font(p.k.ty.small))
-                    .child(action(p, "open", name, move |ui| choose(ui, id, None))),
-            );
+            bar = bar.child(speaker_button(
+                p,
+                &format!("speaker-{id}"),
+                name,
+                *colour,
+                move |ui| choose(ui, id, None),
+            ));
         }
         if self.rows.values().any(|(_, confirmed)| !confirmed) {
             bar = bar.child(

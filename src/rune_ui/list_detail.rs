@@ -277,8 +277,18 @@ pub(super) fn item_with_icon(
     leading: Option<&'static Icon>,
     select: impl Fn(&mut Ui) + 'static,
 ) -> El {
+    item_with_title_colour(p, item, leading, p.text(), select)
+}
+
+pub(super) fn item_with_title_colour(
+    p: Paint,
+    item: Item,
+    leading: Option<&'static Icon>,
+    ink: rune::Color,
+    select: impl Fn(&mut Ui) + 'static,
+) -> El {
     let selected = item.selected;
-    let row = item_body(p, item, leading);
+    let row = coloured_item_body(p, item, leading, ink);
     super::lists::source_item(
         super::lists::select_at_once(row, selected, select),
         selected,
@@ -295,6 +305,15 @@ pub(super) fn item_with_press(p: Paint, item: Item, press: impl Fn(El) -> El) ->
 
 /// One row's box, words, and selected fill, before any press handling.
 pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) -> El {
+    coloured_item_body(p, item, leading, p.text())
+}
+
+fn coloured_item_body(
+    p: Paint,
+    item: Item,
+    leading: Option<&'static Icon>,
+    ink: rune::Color,
+) -> El {
     let c = &p.k.c;
     // A row of the list: its title names it and its meta and time describe
     // it, so their texts stay out of the tree.
@@ -339,7 +358,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
                     text(item.title.clone())
                         .key("title")
                         .font(tune!(p, list_font, row_type, p.item_title(item.selected)))
-                        .color(p.text())
+                        .color(ink)
                         .grow(1.0)
                         .shrink()
                         .truncate()

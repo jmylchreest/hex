@@ -475,12 +475,16 @@ pub(super) fn transcript(
     let row_count = turn_count + usize::from(listening);
     let imported = meeting.imported;
     let turns = std::sync::Arc::clone(turns);
-    let speakers = if !selecting && voices::on(ui) {
+    let shared_mic = voices::on(ui) && ui.settings.meetings.voice_microphone;
+    let speakers = if voices::on(ui) {
         voices::speakers::Key::new(p, meeting)
     } else {
         None
     };
-    let legend = speakers.as_ref().map(|key| key.legend(p));
+    let legend = speakers
+        .as_ref()
+        .filter(|_| !selecting)
+        .map(|key| key.legend(p));
     let key_turns = std::sync::Arc::clone(&turns);
     let lines = col()
         .key("turns")
@@ -508,6 +512,11 @@ pub(super) fn transcript(
                         .color(p.muted());
                 }
                 let turn = &turns[index];
+                // A microphone identifies the track, not the person speaking.
+                let label = speakers.as_ref().and_then(|k| k.label(index)).or_else(|| {
+                    (shared_mic && turn.mine)
+                        .then(|| (tr("Unassigned · Microphone").to_owned(), p.muted()))
+                });
                 if selecting {
                     selection::turn_row(
                         p,
@@ -515,28 +524,17 @@ pub(super) fn transcript(
                         turn,
                         imported,
                         ui.meetings.selection.contains(turn),
+                        label,
                     )
                 } else if turn.pause_before_ms.is_some() {
                     col()
                         .key(format!("turn-row{index}"))
                         .gap(16.0)
-                        .children(labelled_turn(
-                            p,
-                            index,
-                            turn,
-                            imported,
-                            speakers.as_ref().and_then(|k| k.label(index)),
-                        ))
+                        .children(turn_line(p, index, turn, imported, label))
                 } else {
-                    labelled_turn(
-                        p,
-                        index,
-                        turn,
-                        imported,
-                        speakers.as_ref().and_then(|k| k.label(index)),
-                    )
-                    .pop()
-                    .unwrap_or_else(rune::el)
+                    turn_line(p, index, turn, imported, label)
+                        .pop()
+                        .unwrap_or_else(rune::el)
                 }
             },
         )
@@ -544,6 +542,7 @@ pub(super) fn transcript(
             &meeting.id,
             selecting,
             listening,
+            shared_mic,
             crate::meeting::voices::revision(),
         ));
     if let Some(key) = legend {
@@ -602,11 +601,7 @@ impl Turn {
 
 /// One turn of a transcript: the pause before it, if any, then the speaker,
 /// the time, and the words. An imported meeting has one track: Speaker.
-pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> Vec<El> {
-    labelled_turn(p, index, turn, imported, None)
-}
-
-fn labelled_turn(
+pub(super) fn turn_line(
     p: Paint,
     index: usize,
     turn: &Turn,

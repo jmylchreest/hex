@@ -274,18 +274,19 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             tr("Confirmed").to_owned()
         };
         list = list.child(
-            ld::item_with_icon(
+            ld::item_with_title_colour(
                 p,
                 Item {
                     key: format!("voice-{id}"),
                     title: name.clone(),
                     meta,
-                    meta_ink: colours.get(&id).copied(),
+                    meta_ink: None,
                     time: String::new(),
                     hover: Vec::new(),
                     selected: chosen == Some(id),
                 },
                 Some(&super::super::icons::MIC),
+                colours[&id],
                 move |ui: &mut Ui| choose(ui, id, None),
             )
             .position_in_set(position + 1, visible.len()),
@@ -340,7 +341,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
         .gap(16.)
         .pt(4.)
         .pb(16.)
-        .child(ld::card_title(p, name));
+        .child(ld::card_title(p, name).color(colours[&id]));
     let selected = state
         .selected
         .filter(|&i| book.samples.get(i).is_some_and(|s| s.voice == id));
@@ -425,7 +426,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             let Some((j, _)) = example else { continue };
             let mut r = line(&format!("compare-{other}"))
                 .child(play(ui, p, j))
-                .child(label(n.clone()));
+                .child(label(n.clone()).color(colours[&other]));
             if other != id {
                 r = r.child(action(p, "assign", tr("Assign"), move |_| {
                     library::change(Edit::Assign(i, other), rev)
@@ -476,10 +477,16 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
                 body = body.child(body_heading(p, "merge-title", tr("Merge this voice into")));
                 for (&other, n) in &book.names {
                     if other != id {
-                        body = body.child(action(p, &format!("merge-{other}"), n, move |ui| {
-                            library::change(Edit::Merge(id, other), rev);
-                            choose(ui, other, None)
-                        }));
+                        body = body.child(speakers::speaker_button(
+                            p,
+                            &format!("merge-{other}"),
+                            n,
+                            colours[&other],
+                            move |ui| {
+                                library::change(Edit::Merge(id, other), rev);
+                                choose(ui, other, None)
+                            },
+                        ));
                     }
                 }
             }

@@ -22,7 +22,9 @@ library catches up. It does not start a recording or change audio retention.
 Any speaker near that microphone can contribute samples. Overlapping system
 speech and low-quality windows are excluded. The Recordings pane shows a coloured speaker key above
 indexed transcripts. Select a name to review samples in Voices. A question
-mark marks an unconfirmed match. Microphone labels here are for review only.
+mark indicates an unconfirmed match. With microphone recognition enabled,
+**Unassigned · Microphone** means Hex could not match the line to one voice.
+Microphone labels here are for review only.
 Exports keep the original microphone attribution. Turning the option off stops new microphone fingerprinting.
 Previously collected samples remain until forgotten or the library is deleted.
 

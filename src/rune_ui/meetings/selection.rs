@@ -243,7 +243,18 @@ fn confirm(ui: &mut Ui, id: &str) {
 
 /// One turn in selection mode: a check column and the turn itself, pressed
 /// as a whole. Adjacent entries under the turn go together.
-pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, selected: bool) -> El {
+pub(super) fn turn_row(
+    p: Paint,
+    index: usize,
+    turn: &Turn,
+    imported: bool,
+    selected: bool,
+    label: Option<(String, rune::Color)>,
+) -> El {
+    let speaker = label
+        .as_ref()
+        .map(|(name, _)| name.clone())
+        .unwrap_or_else(|| turn.speaker(false).into_owned());
     let box_icon = rune::icon(if selected { &CHECKED_BOX } else { &EMPTY_BOX }, 14.0)
         .key("check")
         .color(if selected { p.accent() } else { p.faint() })
@@ -254,12 +265,11 @@ pub(super) fn turn_row(p: Paint, index: usize, turn: &Turn, imported: bool, sele
         .gap(0.0)
         .grow(1.0)
         .shrink()
-        .children(super::turn_line(p, index, turn, imported));
+        .children(super::turn_line(p, index, turn, imported, label));
     let mut line = row()
         .key(format!("select-turn{index}"))
         .role("checkbox")
-        // This row has always been named by track, an import's included.
-        .label(turn.speaker(false).as_ref())
+        .label(speaker)
         .description(turn.text.clone())
         .checked(selected)
         .gap(8.0)
