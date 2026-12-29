@@ -2,6 +2,10 @@
 use super::*;
 
 impl Book {
+    pub fn automatic_hue(&self, id: u64) -> u16 {
+        self.automatic.get(&id).copied().unwrap_or_default() % 360
+    }
+
     pub fn hue(&self, id: u64) -> u16 {
         self.colours
             .get(&id)
@@ -510,10 +514,12 @@ fn profile_hues_survive_rename_and_reload() {
     b.allocate_colours();
     let original = [b.hue(1), b.hue(2)];
     b.edit(Edit::Rename(1, "New name".into()));
-    b.edit(Edit::Colour(1, Some(120)));
+    b.edit(Edit::Colour(1, Some(([17, 200, 75], 120))));
+    assert_eq!(b.rgb[&1], [17, 200, 75]);
     let mut b: Book = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
     assert_eq!([b.hue(1), b.hue(2)], [120, original[1]]);
     b.edit(Edit::Colour(1, None));
+    assert!(b.rgb.is_empty());
     assert_eq!([b.hue(1), b.hue(2)], original);
 }
 

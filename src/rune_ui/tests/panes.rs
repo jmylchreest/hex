@@ -4791,21 +4791,22 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
     assert!(rt.find("listen-2").is_some());
     tap(&mut rt, "voice-history");
     assert!(rt.find("listen-2").is_none());
-    tap(&mut rt, "manage-voice");
-    for key in [
-        "nickname",
-        "rename",
-        "forget",
-        "reset-colour",
-        "listen-1",
-        "merge-2",
+    tap(&mut rt, "voice-colour");
+    assert!(rt.find("voice-picker").is_some());
+    assert!(rt.find("reset-colour").is_some());
+    tap(&mut rt, "close-picker");
+    for (label, field, cancel) in [
+        ("Rename…", "nickname", "cancel-rename"),
+        ("Delete…", "delete", "cancel"),
+        ("Merge", "merge-2", "close-merge"),
     ] {
-        assert!(rt.find(key).is_some(), "{key}");
+        tap(&mut rt, "voice-more");
+        let key = menu_item(&rt, "voice-profile-actions", label);
+        tap(&mut rt, &key);
+        assert!(rt.find(field).is_some(), "{label}");
+        tap(&mut rt, cancel);
+        assert!(rt.find(field).is_none());
     }
-    tap(&mut rt, "forget");
-    assert!(rt.find("delete").is_some());
-    tap(&mut rt, "cancel");
-    tap(&mut rt, "manage-voice");
     tap(&mut rt, "voice-2");
     assert!(rt.find("listen-1").is_some());
     assert!(rt.find("review").is_none());
@@ -4903,6 +4904,7 @@ fn voice_directory_goldens() {
     voices::show_fixture(Some(book));
     for (dark, size, scene) in [
         (true, PANE_SIZE, "voices-directory"),
+        (true, (1100., 1030.), "voices-colour"),
         (false, (820., 680.), "voices-targets"),
     ] {
         let mut rt = runtime(if dark { "meetings" } else { "meetings-empty" }, dark, size);
@@ -4924,9 +4926,16 @@ fn voice_directory_goldens() {
         rt.state.meetings.voices.search = TextEdit::default();
         refresh(&mut rt);
         tap(&mut rt, "voice-1");
+        if scene == "voices-colour" {
+            tap(&mut rt, "quality-details");
+            tap(&mut rt, "voice-colour");
+            assert!(rt.find("quality-table").is_some());
+        }
         if !dark {
             assert!(element(&rt, "pane-title").rect[2] > 60.);
-            tap(&mut rt, "manage-voice");
+            tap(&mut rt, "voice-more");
+            let key = menu_item(&rt, "voice-profile-actions", "Merge");
+            tap(&mut rt, &key);
             assert!(rt.find("merge-2").is_some());
             assert!(rt.find("merge-300").is_none());
             tap(&mut rt, "target-pages/next-page");

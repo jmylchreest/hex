@@ -10,10 +10,30 @@ pub(super) fn colour(p: Paint, hue: u16) -> rune::Color {
     rune::Color::from_oklab_mapped([l, chroma * cos, chroma * sin, alpha])
 }
 
+pub(super) fn swatch(p: Paint, book: &library::Book, id: u64) -> rune::Color {
+    book.rgb.get(&id).map_or_else(
+        || colour(p, book.hue(id)),
+        |&rgb| rune_kit::Hsv::from_srgb8(rgb).to_color(),
+    )
+}
+
+// Keep the stored swatch exact even when a theme change needs brighter or darker text.
+pub(super) fn readable(p: Paint, colour: rune::Color) -> rune::Color {
+    let bg = p.k.c.surface_base.luminance() + 0.05;
+    for step in 0..10 {
+        let ink = colour.mix(p.text(), step as f32 / 10.);
+        let fg = ink.luminance() + 0.05;
+        if fg.max(bg) / fg.min(bg) >= 4.5 {
+            return ink;
+        }
+    }
+    p.text()
+}
+
 pub(super) fn palette(p: Paint, book: &library::Book) -> BTreeMap<u64, rune::Color> {
     book.names
         .keys()
-        .map(|&id| (id, colour(p, book.hue(id))))
+        .map(|&id| (id, readable(p, swatch(p, book, id))))
         .collect()
 }
 

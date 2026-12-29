@@ -106,6 +106,8 @@ pub struct Book {
     automatic: BTreeMap<u64, u16>,
     #[serde(default)]
     pub colours: BTreeMap<u64, u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rgb: BTreeMap<u64, [u8; 3]>,
     pub samples: Vec<Sample>,
     pub clips: bool,
     indexed: BTreeSet<String>,
@@ -120,7 +122,7 @@ pub struct Book {
 }
 pub enum Edit {
     Rename(u64, String),
-    Colour(u64, Option<u16>),
+    Colour(u64, Option<([u8; 3], u16)>),
     Assign(usize, u64),
     Separate(usize),
     Merge(u64, u64),
@@ -288,10 +290,12 @@ impl Book {
     fn apply_edit(&mut self, edit: Edit) {
         match edit {
             Edit::Colour(id, value) if self.names.contains_key(&id) => {
-                if let Some(hue) = value {
+                if let Some((rgb, hue)) = value {
+                    self.rgb.insert(id, rgb);
                     self.colours.insert(id, hue % 360);
                 } else {
                     self.colours.remove(&id);
+                    self.rgb.remove(&id);
                 }
             }
             Edit::Rename(id, s) => {
@@ -342,6 +346,7 @@ impl Book {
             }
             Edit::Forget(id) => {
                 self.colours.remove(&id);
+                self.rgb.remove(&id);
                 self.automatic.remove(&id);
                 self.samples.retain(|s| s.voice != id);
                 for s in &mut self.samples {
@@ -353,6 +358,7 @@ impl Book {
                 if !self.samples.iter().any(|s| s.voice == id) {
                     self.automatic.remove(&id);
                     self.colours.remove(&id);
+                    self.rgb.remove(&id);
                 }
             }
             Edit::Clips(on) => {

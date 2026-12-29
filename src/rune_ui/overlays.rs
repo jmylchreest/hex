@@ -32,6 +32,7 @@ pub(crate) enum Menu {
     Variant,
     /// The selected meeting's overflow menu.
     MeetingActions,
+    VoiceProfile(u64),
     VoiceSample(usize, u64),
     /// The Recordings list's tag filter (Labs › Meeting tags).
     MeetingTagFilter,

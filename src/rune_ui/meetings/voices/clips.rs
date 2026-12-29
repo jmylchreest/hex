@@ -1,5 +1,5 @@
 //! Keep the common listening decisions on the clip. Changes affecting a
-//! whole profile stay in Manage.
+//! whole profile live in the profile menu.
 use super::*;
 
 pub(super) fn card(

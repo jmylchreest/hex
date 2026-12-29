@@ -65,6 +65,22 @@ enum SplitMode {
     Stacked { list_h: f32 },
 }
 
+// Fixed-size controls inside a scrolling detail need the available content width.
+pub(super) fn detail_width(p: Paint) -> f32 {
+    let list = match split_mode(p) {
+        SplitMode::Normal => tune!(p, list_w, METRICS.list_w),
+        SplitMode::Compact { list_w } => list_w,
+        SplitMode::Stacked { .. } => 0.,
+    };
+    p.viewport.0
+        - super::sidebar::sidebar_width(p)
+        - 8.
+        - list
+        - p.hair
+        - tune!(p, detail_pad, DETAIL_X)
+        - super::controls::page_or_hang(p)
+}
+
 fn split_mode(p: Paint) -> SplitMode {
     if p.viewport.0 <= 0.0 {
         return SplitMode::Normal;

@@ -4,6 +4,7 @@ mod clips;
 mod directory;
 mod field;
 mod manage;
+mod picker;
 mod quality;
 pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit, MoveTo};
@@ -15,9 +16,9 @@ pub(in crate::rune_ui) struct Review {
     pub(in crate::rune_ui) target_search: TextEdit,
     target_page: Option<(String, usize)>,
     pending_only: bool,
-    manage: bool,
+    panel: Option<manage::Panel>,
     draft: TextEdit,
-    hue: Option<u16>,
+    picker: Box<picker::Picker>,
     save_state: (bool, bool, bool),
     selected: Option<usize>,
     moving: Option<(library::Confirmation, MoveTo)>,
@@ -59,14 +60,14 @@ impl Review {
     fn reset_editor(&mut self) {
         self.target_search = TextEdit::default();
         self.target_page = None;
-        self.manage = false;
+        self.panel = None;
         self.draft = TextEdit::default();
-        self.hue = None;
+
         self.confirm = false;
         self.deleting = None;
     }
     fn editing(&self, id: u64) -> bool {
-        self.manage && self.voice == Some(id)
+        self.panel.is_some() && self.voice == Some(id)
     }
 }
 pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
@@ -76,7 +77,7 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
         return true;
     }
     let state = &mut ui.meetings.voices;
-    if state.manage
+    if state.panel.is_some()
         && !state.voice.is_some_and(|id| {
             library::snapshot().is_some_and(|book| {
                 book.names.get(&id).is_some_and(|n| {
@@ -114,8 +115,8 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
             state.moving = None;
         }
     }
-    if saving.1 {
-        state.hue = None;
+    if saving.1 && state.panel == Some(manage::Panel::Colour) {
+        state.panel = None;
     }
     if state.rev == rev && state.failed == failed {
         let changed = state.activity != activity || state.playing != playing;
@@ -401,10 +402,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let book = library::snapshot().unwrap_or_default();
     let queued = library::pending_indices(&book);
     let mut colours = speakers::palette(p, &book);
-    if state.manage
-        && let (Some(id), Some(h)) = (state.voice, state.hue)
+    if state.panel == Some(manage::Panel::Colour)
+        && let Some(id) = state.voice
     {
-        colours.insert(id, speakers::colour(p, h));
+        colours.insert(id, speakers::readable(p, state.picker.hsv.to_color()));
     }
     let query = state.search.text.trim().to_lowercase();
     let grouped = &book.by_voice;
@@ -503,33 +504,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             choose(ui, id, None)
         }));
     } else {
-        let current = name.clone();
-        tools.push(action(
-            p,
-            "manage-voice",
-            if state.editing(id) {
-                tr("Done")
-            } else {
-                tr("Manage")
-            },
-            move |ui| {
-                let editing = ui.meetings.voices.editing(id);
-                if editing {
-                    if crate::meeting::SpeakerName::parse(&ui.meetings.voices.draft.text).is_none()
-                    {
-                        return;
-                    }
-                    manage::rename(ui, id);
-                }
-                let state = &mut ui.meetings.voices;
-                state.voice = Some(id);
-                state.reset_editor();
-                state.manage = !editing;
-                state.confirm = false;
-                state.draft = TextEdit::new(current.clone());
-                state.hue = None;
-            },
-        ));
+        tools.extend(manage::tools(ui, p, id, &book, layer));
     }
     let total = grouped.get(&id).map_or(0, Vec::len);
     let sample_count = if total == 1 {
@@ -604,11 +579,19 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         ));
         body = body.child(manage::targets(ui, p, id, &book, &colours, Some((i, rev))));
     } else {
-        if !state.manage || state.voice != Some(id) {
-            body = body.child(quality::card(ui, p, &book, id, colours[&id]));
+        let panel = state.panel.filter(|_| state.voice == Some(id));
+        match panel {
+            Some(manage::Panel::Rename) => body = body.child(manage::editor(ui, p, id)),
+            Some(manage::Panel::Delete) => body = body.child(manage::delete(p, id)),
+            Some(manage::Panel::Merge) => {}
+            other => {
+                if other.is_some() {
+                    body = body.child(picker::card(ui, p, id, &book));
+                }
+                body = body.child(quality::card(ui, p, &book, id, colours[&id]));
+            }
         }
-        if state.manage && state.voice == Some(id) {
-            body = body.child(manage::editor(ui, p, id, &book));
+        if panel == Some(manage::Panel::Merge) {
             let origins = book
                 .samples
                 .iter()
@@ -763,17 +746,15 @@ pub(super) fn set_reduced(ui: &Ui, reduced: bool) {
 fn a_draft_and_confirmation_belong_to_only_one_voice() {
     let mut state = Review {
         voice: Some(1),
-        manage: true,
+        panel: Some(manage::Panel::Rename),
         confirm: true,
-        hue: Some(120),
+
         draft: TextEdit::new("Edited"),
         ..Review::default()
     };
     assert!(!state.editing(2));
     state.reset_editor();
-    assert!(
-        !state.editing(1) && !state.confirm && state.hue.is_none() && state.draft.text.is_empty()
-    );
+    assert!(!state.editing(1) && !state.confirm && state.draft.text.is_empty());
 }
 
 #[test]

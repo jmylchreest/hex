@@ -11,24 +11,118 @@ pub(super) fn save(ui: &Ui, edit: Edit) {
     });
 }
 
-pub(super) fn rename(ui: &mut Ui, id: u64) {
-    if !ui.meetings.voices.editing(id) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Panel {
+    Rename,
+    Delete,
+    Merge,
+    Colour,
+}
+
+fn open(ui: &mut Ui, id: u64, panel: Panel) {
+    ui.open = None;
+    let state = &mut ui.meetings.voices;
+    state.reset_editor();
+    state.voice = Some(id);
+    state.panel = Some(panel);
+}
+
+pub(super) fn tools(
+    ui: &Ui,
+    p: Paint,
+    id: u64,
+    book: &library::Book,
+    layer: &mut Vec<El>,
+) -> Vec<El> {
+    let state = &ui.meetings.voices;
+    let mut tools = Vec::new();
+    if state.editing(id) && state.panel == Some(Panel::Merge) {
+        tools.push(action(p, "close-merge", tr("Done"), |ui| {
+            ui.meetings.voices.reset_editor()
+        }));
+    }
+    let picking = state.editing(id) && state.panel == Some(Panel::Colour);
+    let colour = speakers::swatch(p, book, id);
+    tools.push(ld::quiet_action(
+        p,
+        "voice-colour",
+        &picker::ICON,
+        None,
+        tr("Speaker colour"),
+        Some(picking),
+        move |ui, _| {
+            if picking {
+                ui.meetings.voices.reset_editor();
+            } else {
+                open(ui, id, Panel::Colour);
+                ui.meetings.voices.picker.set(colour);
+            }
+        },
+    ));
+    let key = Menu::VoiceProfile(id);
+    let shown = ui.open == Some(key);
+    let trigger = ld::quiet_action(
+        p,
+        "voice-more",
+        &MORE_ICON,
+        None,
+        tr("More"),
+        Some(shown),
+        move |ui, _| ui.open = (!shown).then_some(key),
+    );
+    let name = book.names[&id].clone();
+    let mut menu = KitMenu::new("voice-profile-actions")
+        .placement(Placement::BottomEnd)
+        .gutter(4.)
+        .min_width(200.)
+        .open(shown)
+        .on_close(|ui: &mut Ui| ui.open = None)
+        .item(MenuItem::new(tr("Rename…")).on_select(move |ui: &mut Ui| {
+            open(ui, id, Panel::Rename);
+            ui.meetings.voices.draft = TextEdit::new(name.clone());
+        }));
+    if book.names.len() > 1
+        || book.by_voice[&id].iter().any(|&i| {
+            book.samples[i]
+                .previous()
+                .is_some_and(|(_, _, merged)| merged)
+        })
+    {
+        menu = menu.item(
+            MenuItem::new(tr("Merge")).on_select(move |ui: &mut Ui| open(ui, id, Panel::Merge)),
+        );
+    }
+    tools.push(
+        menu.separator()
+            .item(
+                MenuItem::new(tr("Delete…"))
+                    .on_select(move |ui: &mut Ui| open(ui, id, Panel::Delete)),
+            )
+            .trigger(trigger)
+            .build(p.k, layer),
+    );
+    tools
+}
+
+fn rename(ui: &mut Ui, id: u64) {
+    if !ui.meetings.voices.editing(id) || ui.meetings.voices.panel != Some(Panel::Rename) {
         return;
     }
     let Some(name) = crate::meeting::SpeakerName::parse(&ui.meetings.voices.draft.text) else {
         return;
     };
     let name = name.as_str().to_owned();
+    ui.meetings.voices.reset_editor();
     if library::snapshot().is_some_and(|b| b.names.get(&id) == Some(&name)) {
         return;
     }
     let state = &mut ui.meetings.voices;
     state.search = TextEdit::default();
-    state.draft = TextEdit::new(name.clone());
+
     save(ui, Edit::Rename(id, name));
 }
 
-pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book) -> El {
+pub(super) fn editor(ui: &Ui, p: Paint, id: u64) -> El {
     let state = &ui.meetings.voices;
     let valid = crate::meeting::SpeakerName::parse(&state.draft.text).is_some();
     let edit = ld::quiet_action(
@@ -53,22 +147,15 @@ pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book) -> El {
         .grow(1.)
         .min_w(0.)
         .shrink();
-    let delete = ld::quiet_action(
-        p,
-        "forget",
-        &rune_theme_opencode::icons::TRASH,
-        None,
-        tr("Forget voice"),
-        None,
-        |ui, _| ui.meetings.voices.confirm = !ui.meetings.voices.confirm,
-    );
     let mut panel = col().key("profile-editor").gap(8.).child(
         row()
             .key("rename-row")
             .gap(8.)
             .center_y()
             .child(field)
-            .child(delete),
+            .child(action(p, "cancel-rename", tr("Cancel"), |ui| {
+                ui.meetings.voices.reset_editor()
+            })),
     );
     if !valid {
         panel = panel.child(
@@ -81,76 +168,39 @@ pub(super) fn editor(ui: &Ui, p: Paint, id: u64, book: &library::Book) -> El {
             .wrap(),
         );
     }
-    if state.confirm {
-        panel = panel.child(
-            row()
-                .key("delete-confirm")
-                .child(
-                    text(tr("Confirmed names stay in the transcript."))
-                        .key("forget-warning")
-                        .font(p.k.ty.small)
-                        .color(p.muted())
-                        .wrap(),
-                )
-                .flex_wrap()
-                .center_y()
-                .gap(8.)
-                .child(action(p, "cancel", tr("Cancel"), |ui| {
-                    ui.meetings.voices.confirm = false
-                }))
-                .child(action(
-                    p,
-                    "delete",
-                    tr("Forget voice and samples"),
-                    move |ui| {
-                        if !ui.meetings.voices.editing(id) {
-                            return;
-                        }
-                        save(ui, Edit::Forget(id));
-                        ui.meetings.voices = Review::default();
-                    },
-                )),
-        );
-    }
-    let hue = state.hue.unwrap_or_else(|| book.hue(id));
-    let swatch = text("●")
-        .key("swatch")
-        .color(speakers::colour(p, hue))
-        .font(p.k.ty.body)
-        .a11y_hidden();
-    let slider = rune_kit::Slider::new("voice-hue", hue as f32)
-        .range(0.0..=359.0)
-        .label(tr("Speaker colour"))
-        .hide_label()
-        .value_text(format!("{hue}°"))
-        .width(144.)
-        .on_change(move |ui: &mut Ui, value, done| {
-            let value = value.round() as u16;
-            ui.meetings.voices.hue = Some(value);
-            if done {
-                save(ui, Edit::Colour(id, Some(value)));
-            }
-        })
-        .build(p.k);
-    panel.child(
-        row()
-            .key("colour-row")
-            .center_y()
-            .flex_wrap()
-            .gap(8.)
-            .child(
-                text(tr("Colour"))
-                    .key("colour-label")
-                    .font(p.k.ty.small)
-                    .color(p.muted()),
-            )
-            .child(swatch)
-            .child(slider)
-            .child(action(p, "reset-colour", tr("Automatic"), move |ui| {
-                ui.meetings.voices.hue = None;
-                save(ui, Edit::Colour(id, None));
-            })),
-    )
+    panel
+}
+
+pub(super) fn delete(p: Paint, id: u64) -> El {
+    row()
+        .key("delete-confirm")
+        .child(
+            text(tr("Confirmed names stay in the transcript."))
+                .key("forget-warning")
+                .font(p.k.ty.small)
+                .color(p.muted())
+                .wrap(),
+        )
+        .flex_wrap()
+        .center_y()
+        .gap(8.)
+        .child(action(p, "cancel", tr("Cancel"), |ui| {
+            ui.meetings.voices.reset_editor()
+        }))
+        .child(action(
+            p,
+            "delete",
+            tr("Forget voice and samples"),
+            move |ui| {
+                if !ui.meetings.voices.editing(id)
+                    || ui.meetings.voices.panel != Some(Panel::Delete)
+                {
+                    return;
+                }
+                save(ui, Edit::Forget(id));
+                ui.meetings.voices = Review::default();
+            },
+        ))
 }
 
 pub(super) fn targets(

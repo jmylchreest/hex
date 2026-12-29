@@ -78,26 +78,33 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
     let state = &ui.meetings.voices;
     let expanded = state.voice == Some(id) && state.details;
     let line = |key: &str, left: &str, right: String| {
-        row()
+        col()
             .key(key.to_owned())
-            .gap(8.)
-            .center_y()
+            .child(rune::el().key("rule").h(p.hair).fill(p.k.c.border_muted))
             .child(
-                text(left.to_owned())
-                    .key("term")
-                    .font(p.k.ty.small)
-                    .color(p.muted())
-                    .grow(1.)
-                    .shrink()
-                    .wrap(),
-            )
-            .child(
-                text(right)
-                    .key("value")
-                    .font(p.k.ty.small_medium)
-                    .color(p.text())
-                    .shrink()
-                    .wrap(),
+                row()
+                    .key("pair")
+                    .py(7.)
+                    .px(2.)
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        text(left.to_owned())
+                            .key("term")
+                            .font(p.k.ty.small)
+                            .color(p.muted())
+                            .grow(1.)
+                            .shrink()
+                            .wrap(),
+                    )
+                    .child(
+                        text(right)
+                            .key("value")
+                            .font(p.k.ty.small_medium)
+                            .color(p.text())
+                            .shrink()
+                            .wrap(),
+                    ),
             )
     };
     let mut panel = crate::rune_ui::controls::card_surface(p, "profile-quality")
@@ -155,35 +162,43 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
                     )
             })),
     );
-    panel = panel.child(
-        row()
-            .key("guidance")
-            .center_y()
-            .gap(8.)
-            .child(
-                text(hint(q))
-                    .key("hint")
-                    .font(p.k.ty.small)
-                    .color(p.muted())
-                    .wrap()
-                    .shrink()
-                    .grow(1.),
-            )
-            .child(action(
-                p,
-                "quality-details",
-                if expanded {
-                    tr("Hide details")
-                } else {
-                    tr("Details")
-                },
-                move |ui| {
+    let arrow = if expanded {
+        &rune_kit::glyphs::CHEVRON_UP
+    } else {
+        &rune_kit::glyphs::CHEVRON_DOWN
+    };
+    let label = tr("Details");
+    panel = panel
+        .child(
+            text(hint(q))
+                .key("hint")
+                .font(p.k.ty.small)
+                .color(p.muted())
+                .wrap(),
+        )
+        .child(rune::el().key("rule").h(p.hair).fill(p.k.c.border_muted))
+        .child(
+            Button::new(label)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .expanded(expanded)
+                .label_with(move |font, ink| {
+                    let chevron = || rune::icon(arrow, 14.).color(ink).a11y_hidden();
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .child(chevron().key("left"))
+                        .child(text(label).key("caption").font(font).color(ink))
+                        .child(chevron().key("right"))
+                })
+                .on_press(move |ui: &mut Ui| {
                     let state = &mut ui.meetings.voices;
                     state.voice = Some(id);
                     state.details = !expanded;
-                },
-            )),
-    );
+                })
+                .build(p.k)
+                .key("quality-details"),
+        );
     if !expanded {
         return panel;
     }
@@ -193,7 +208,8 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
         Some(v) if v >= 0.40 => tr("Moderate"),
         _ => tr("Low"),
     };
-    panel = panel
+    let mut table = col()
+        .key("quality-table")
         .child(line("consistency", tr("Consistency"), consistency.into()))
         .child(line(
             "pending",
@@ -216,18 +232,26 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
         } else {
             tr("Low")
         };
-        panel = panel.child(line(
+        table = table.child(line(
             "nearest",
             tr("Closest voice"),
             format!("{name} · {similarity}"),
         ));
     }
     if let Some(m) = q.latest.as_ref().and_then(|key| ui.meetings.meeting(key)) {
-        panel = panel.child(line(
+        table = table.child(line(
             "last",
             tr("Latest sample"),
             format!("{} · {}", m.day, m.clock),
         ));
     }
-    panel.child(text(tr("This estimate reflects confirmed sample time, meetings, consistency and separation from other voices. It does not measure recognition accuracy.")).key("method").font(p.k.ty.small).color(p.muted()).wrap())
+    panel.child(table).child(
+        text(tr(
+            "The score reflects sample quality and variety. Matches can still be wrong.",
+        ))
+        .key("method")
+        .font(p.k.ty.small)
+        .color(p.muted())
+        .wrap(),
+    )
 }

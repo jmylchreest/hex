@@ -49,9 +49,11 @@ choices. When reassigning a sample, Hex puts a suggested match first if one
 is available.
 
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
-2. In **Manage**, enter a name of up to 64 characters. Press Enter, click the
-   pencil or select **Done** to save. Renaming affects the whole voice.
-   Drag **Colour** to choose a hue, or choose **Automatic** to restore the
+2. Choose **… → Rename…** on the profile and enter up to 64 characters.
+   Press Enter or click the pencil to save. **… → Delete…** asks for
+   confirmation before removing the voice and its samples.
+   Use the palette icon to pick a colour or enter a Hex or RGB value.
+   Hex adjusts the text for contrast when needed. **Automatic** restores the
    original colour. New voices get a hue as far as possible from their nearest
    neighbour, including custom colours. The name breaks ties. Renaming leaves
    existing colours unchanged.
@@ -63,9 +65,9 @@ is available.
    destination and expands History. Choose **… → Delete fingerprint…** to
    remove one fingerprint and its saved clip after confirmation. Deleting
    the last sample removes that profile. The meeting recording stays intact.
-4. Under **Manage**, use Play beside a possible match to hear an available
+4. Under **… → Merge**, use Play beside a possible match to hear an available
    sample before choosing **Merge**. Hex prefers confirmed examples. In the
-   destination profile, **Manage → Unmerge** restores samples still in that
+   destination profile, **… → Merge → Unmerge** restores samples still in that
    merge and leaves later moves alone. For nested merges, undo the latest
    merge first. Only moves and merges made with this version or later have
    history. History is stored in the encrypted library and contains no extra
