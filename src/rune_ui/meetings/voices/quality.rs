@@ -50,29 +50,6 @@ pub(super) fn subtitle(q: &Quality, pending: usize) -> String {
     line
 }
 
-fn hint(q: &Quality) -> &'static str {
-    if !q.outliers.is_empty() {
-        tr("Review unusual samples in History.")
-    } else if q.samples == 0 {
-        tr("Confirm a clear sample to start this profile.")
-    } else if q.samples < 2 {
-        tr("Confirm another sample to check consistency.")
-    } else if q.consistency.is_some_and(|v| v < 0.4) {
-        tr("Check that the confirmed clips belong to one speaker.")
-    } else if q
-        .nearest
-        .is_some_and(|(_, v)| q.consistency.unwrap_or_default() - v < 0.09)
-    {
-        tr("Similar to another profile. Compare the voices before merging.")
-    } else if q.meetings < 3 {
-        tr("Confirm samples from another meeting.")
-    } else if q.stage < 4 {
-        tr("Confirm more clear speech across meetings.")
-    } else {
-        tr("Keep checking uncertain matches.")
-    }
-}
-
 pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::Color) -> El {
     let q = &book.quality[&id];
     let state = &ui.meetings.voices;
@@ -109,7 +86,8 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
     };
     let mut panel = crate::rune_ui::controls::card_surface(p, "profile-quality")
         .px(12.)
-        .py(12.)
+        .pt(12.)
+        .pb(if expanded { 12. } else { 4. })
         .gap(8.)
         .child(
             row()
@@ -162,35 +140,15 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
                     )
             })),
     );
-    let arrow = if expanded {
-        &rune_kit::glyphs::CHEVRON_UP
-    } else {
-        &rune_kit::glyphs::CHEVRON_DOWN
-    };
-    let label = tr("Details");
-    panel = panel
-        .child(
-            text(hint(q))
-                .key("hint")
-                .font(p.k.ty.small)
-                .color(p.muted())
-                .wrap(),
-        )
+    let footer = col()
+        .key("quality-footer")
+        .gap(4.)
         .child(rune::el().key("rule").h(p.hair).fill(p.k.c.border_muted))
         .child(
-            Button::new(label)
+            Button::new(tr("Details"))
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .expanded(expanded)
-                .label_with(move |font, ink| {
-                    let chevron = || rune::icon(arrow, 14.).color(ink).a11y_hidden();
-                    row()
-                        .gap(8.)
-                        .center_y()
-                        .child(chevron().key("left"))
-                        .child(text(label).key("caption").font(font).color(ink))
-                        .child(chevron().key("right"))
-                })
                 .on_press(move |ui: &mut Ui| {
                     let state = &mut ui.meetings.voices;
                     state.voice = Some(id);
@@ -199,6 +157,7 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
                 .build(p.k)
                 .key("quality-details"),
         );
+    panel = panel.child(footer);
     if !expanded {
         return panel;
     }
@@ -210,6 +169,7 @@ pub(super) fn card(ui: &Ui, p: Paint, book: &library::Book, id: u64, ink: rune::
     };
     let mut table = col()
         .key("quality-table")
+        .mt(-4.)
         .child(line("consistency", tr("Consistency"), consistency.into()))
         .child(line(
             "pending",
