@@ -176,6 +176,7 @@ fn status(ui: &Ui, p: Paint, book: &library::Book, queued: usize) -> El {
         _ if library::label_sync_failed() => {
             tr("Transcript labels pending. Retry by reopening voice recognition.").to_owned()
         }
+        _ if library::sync_uncertain() => tr("Changes applied. Disk sync failed.").to_owned(),
         _ if library::save_failed() => tr("Save failed. Try again.").to_owned(),
         _ if library::failed() => tr("Voice library unavailable").to_owned(),
         Progress::Loading => tr("Opening voice library…").to_owned(),
@@ -585,16 +586,17 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             }
         }
         let clip = library::Confirmation::new(s);
-        body = body.child(
-            line("compare")
-                .child(play(ui, p, i))
-                .child(action(p, "yes", tr("Confirm"), move |ui| {
-                    confirm(ui, clip.clone())
-                }))
-                .child(action(p, "new", tr("New voice"), move |ui| {
-                    move_sample(ui, i, rev, MoveTo::New)
-                })),
-        );
+        body =
+            body.child(
+                line("compare")
+                    .child(play(ui, p, i))
+                    .children((!s.confirmed && !queued.contains(&i)).then(|| {
+                        action(p, "yes", tr("Confirm"), move |ui| confirm(ui, clip.clone()))
+                    }))
+                    .child(action(p, "new", tr("New voice"), move |ui| {
+                        move_sample(ui, i, rev, MoveTo::New)
+                    })),
+            );
         body = body.child(body_heading(
             p,
             "assign",

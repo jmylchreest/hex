@@ -156,6 +156,13 @@ fn index(id: &str, speakers: &Speakers, entries: &[TranscriptEntry], session: u6
         }
     }
 }
+fn defer_incomplete(id: &str, microphone: bool, budget: Duration) {
+    RETRIES
+        .lock()
+        .unwrap()
+        .defer(id, microphone, budget, Instant::now());
+    report(Progress::Unavailable(id.to_owned()));
+}
 fn index_track(
     id: &str,
     speakers: &Speakers,
@@ -173,31 +180,44 @@ fn index_track(
     };
     report(Progress::Reading(id.to_owned(), microphone));
     let Some(engine) = shared_embedder(&path) else {
-        RETRIES
-            .lock()
-            .unwrap()
-            .defer(id, microphone, budget, Instant::now());
-        report(Progress::Unavailable(id.to_owned()));
+        defer_incomplete(id, microphone, budget);
         return;
     };
     let Some(mut wav) = audio(id, microphone) else {
-        RETRIES
-            .lock()
-            .unwrap()
-            .defer(id, microphone, budget, Instant::now());
-        report(Progress::Unavailable(id.to_owned()));
+        defer_incomplete(id, microphone, budget);
         return;
     };
 
+    let active = || current(session) && enabled(microphone);
+    if !active() {
+        return;
+    }
     let mut cache = SessionVoiceCache::default();
     let deadline = Instant::now() + budget;
-    let seeds = seeds::extract_seeds(entries, &[], &engine, &mut wav, &mut cache, deadline);
+    let seeds = seeds::extract_while(
+        entries,
+        &[],
+        &engine,
+        &mut wav,
+        &mut cache,
+        deadline,
+        active,
+    );
+    if !active() {
+        return;
+    }
     let extra = if microphone {
-        discovery::collect(entries, &seeds, &engine, &mut wav, &mut cache, deadline)
+        discovery::collect(
+            entries, &seeds, &engine, &mut wav, &mut cache, deadline, active,
+        )
     } else {
         Vec::new()
     };
     if !current(session) {
+        return;
+    }
+    if wav.incomplete() {
+        defer_incomplete(id, microphone, budget);
         return;
     }
     if Instant::now() >= deadline {
@@ -295,7 +315,13 @@ fn index_track(
                 history: Vec::new(),
             });
         }
-        if persist_with(&old, book, session, microphone, store::prepare) {
+        if wav.incomplete() {
+            defer_incomplete(id, microphone, budget);
+            return;
+        }
+        if persist_with(&old, book, session, microphone, |b| {
+            store::prepare(b, Some(session))
+        }) {
             return;
         }
     }

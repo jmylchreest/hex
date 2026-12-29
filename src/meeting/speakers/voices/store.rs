@@ -10,27 +10,13 @@ use zeroize::Zeroizing;
 fn path() -> Result<PathBuf> {
     Ok(crate::app_paths::support_dir()?.join("voices-v1.enc"))
 }
+mod files;
+pub(super) use files::erase;
+pub use files::exists;
+pub(super) use files::{Durability, Prepared};
+
 fn present() -> Result<bool> {
     Ok(path()?.try_exists()?)
-}
-pub fn exists() -> bool {
-    // Keep the erase control available even when metadata is inaccessible.
-    present().unwrap_or(true)
-}
-pub(super) fn erase() -> Result<()> {
-    erase_at(&path()?)
-}
-fn erase_at(p: &Path) -> Result<()> {
-    match std::fs::remove_file(p) {
-        Ok(()) => {
-            if let Some(parent) = p.parent() {
-                crate::durable::sync_directory(parent)?;
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
 }
 fn key() -> Result<Aes256Gcm> {
     // Concurrent edit and index preparation must agree on the first key.
@@ -133,20 +119,17 @@ pub(super) fn open(cipher: &Aes256Gcm, bytes: &[u8]) -> Result<Book> {
     Ok(book)
 }
 pub(super) fn load() -> Result<Book> {
+    files::recover(&path()?)?;
     if !present()? {
         return Ok(Book::default());
     }
     open(&key()?, &std::fs::read(path()?)?)
 }
-pub(super) fn save(book: &Book) -> Result<()> {
-    prepare(book)?.commit()?;
-    Ok(())
+pub(super) fn save(book: &Book) -> Result<Durability> {
+    prepare(book, None)?.commit()
 }
-pub(super) fn prepare(book: &Book) -> Result<crate::durable::Staged> {
-    Ok(crate::durable::stage_private(
-        &path()?,
-        &seal(&key()?, book)?,
-    )?)
+pub(super) fn prepare(book: &Book, session: Option<u64>) -> Result<Prepared> {
+    Prepared::stage(&path()?, &seal(&key()?, book)?, session)
 }
 
 #[test]
@@ -288,7 +271,7 @@ fn indexing_requires_current_opt_in_before_touching_storage() {
             before,
             mode == 2,
             |b| {
-                let staged = crate::durable::stage_private(&path, &seal(&cipher, b)?)?;
+                let staged = Prepared::stage(&path, &seal(&cipher, b)?, None)?;
                 match mode {
                     0 => {
                         settings.voice_recognition = false;
@@ -319,7 +302,7 @@ fn indexing_requires_current_opt_in_before_touching_storage() {
         review_fixture(),
         session(),
         false,
-        |b| Ok(crate::durable::stage_private(&path, &seal(&cipher, b)?)?)
+        |b| Prepared::stage(&path, &seal(&cipher, b)?, Some(session()))
     ));
     assert_eq!(
         open(&cipher, &std::fs::read(&path).unwrap())
@@ -332,16 +315,6 @@ fn indexing_requires_current_opt_in_before_touching_storage() {
     crate::labs::apply(&Default::default());
     flush_edits();
     assert!(snapshot().is_none());
-}
-
-#[test]
-fn erase_distinguishes_missing_from_inaccessible() {
-    let path = std::env::temp_dir().join(format!("erase-{}", std::process::id()));
-    erase_at(&path).unwrap();
-    std::fs::write(&path, "test").unwrap();
-    assert!(erase_at(&path.join("child")).is_err());
-    erase_at(&path).unwrap();
-    assert!(!path.try_exists().unwrap());
 }
 
 #[test]

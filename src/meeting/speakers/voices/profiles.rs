@@ -98,6 +98,9 @@ fn queue_erase(
 ) {
     close(Some(Box::new(move || {
         let ok = erase();
+        if ok {
+            record_durability(store::Durability::Synced);
+        }
         *ERASURE.lock().unwrap() = if ok {
             Erasure::Deleted
         } else {
@@ -427,7 +430,10 @@ fn prepare_samples(old: &Book, updated: &mut Book) {
 fn apply(batch: &[Request]) {
     apply_with(batch, store::save);
 }
-fn apply_with(batch: &[Request], save: impl FnOnce(&Book) -> color_eyre::eyre::Result<()>) {
+fn apply_with(
+    batch: &[Request],
+    save: impl FnOnce(&Book) -> color_eyre::eyre::Result<store::Durability>,
+) {
     let _lock = WRITER.lock().unwrap();
     let Some(old) = BOOK.lock().unwrap().clone() else {
         FAILED.store(true, Ordering::Release);
@@ -488,12 +494,13 @@ fn apply_with(batch: &[Request], save: impl FnOnce(&Book) -> color_eyre::eyre::R
             wake();
         }
     }
-    if save(&updated).is_err() {
+    if let Ok(outcome) = save(&updated) {
+        record_durability(outcome);
+        confirmed::recover(&updated);
+    } else {
         *BOOK.lock().unwrap() = Some(old);
         REV.fetch_add(1, Ordering::Release);
         FAILED.store(true, Ordering::Release);
-    } else {
-        confirmed::recover(&updated);
     }
 }
 
@@ -719,7 +726,7 @@ fn voice_library_scale_contention() {
                     std::hint::black_box(indexed.rank(&s.vector));
                 }
                 persist_with(base, indexed, session, false, |b| {
-                    let staged = crate::durable::stage_private(file, &store::seal(key, b)?)?;
+                    let staged = store::Prepared::stage(file, &store::seal(key, b)?, None)?;
                     wait.recv().unwrap();
                     Ok(staged)
                 })
@@ -736,7 +743,7 @@ fn voice_library_scale_contention() {
                 |b| {
                     visible.set(shown.recv().unwrap());
                     crate::durable::write_private(&path, &store::seal(&cipher, b)?)?;
-                    Ok(())
+                    Ok(store::Durability::Synced)
                 },
             );
             let durable = click.elapsed();
@@ -782,4 +789,39 @@ fn early_confirmation_is_visible_before_feedback_and_rolls_back_on_failure() {
     let final_view = snapshot().unwrap();
     assert!(!final_view.samples[0].confirmed && save_failed());
     assert_eq!(final_view.samples[1].voice, 2);
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    #[test]
+    fn late_sync_error_cannot_resurrect_a_deleted_sample() {
+        use aes_gcm::{Aes256Gcm, KeyInit, aead::OsRng};
+        let cipher = Aes256Gcm::new(&Aes256Gcm::generate_key(OsRng));
+        let dir = std::env::temp_dir().join(format!("voice-late-sync-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("voices-v1.enc");
+        let book = review_fixture();
+        let clip = Confirmation::new(&book.samples[0]);
+        let prepare = |b: &Book| store::Prepared::stage(&file, &store::seal(&cipher, b)?, None);
+        prepare(&book).unwrap().commit().unwrap();
+        publish(Some(book));
+        apply_with(&[(Action::Delete(clip), Box::new(|| {}))], |b| {
+            prepare(b)?.commit_with(|_| Err(std::io::Error::other("synthetic sync failure")))
+        });
+        assert!(sync_uncertain() && !save_failed());
+        assert_eq!(snapshot().unwrap().samples.len(), 1);
+        apply_with(
+            &[(
+                Action::Profile(Edit::Rename(2, "Updated".into())),
+                Box::new(|| {}),
+            )],
+            |b| prepare(b)?.commit(),
+        );
+        assert!(!sync_uncertain());
+        let restored = store::open(&cipher, &std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(restored.samples.len(), 1);
+        assert_eq!(restored.names[&2], "Updated");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

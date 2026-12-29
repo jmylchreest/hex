@@ -1024,3 +1024,41 @@ fn voice_microphone_seeds_exclude_the_system_track() {
     assert_eq!(samples[0].span.end_ms(), 3600);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn voice_recognition_stops_between_windows_and_retries_incomplete_audio() {
+    use super::super::voiceprints::{SessionVoiceCache, WavSpanReader, shared_embedder};
+    let dir = temp_folder("recognition-cancel");
+    let model = dir.join("model.onnx");
+    write_synthetic_onnx(&model);
+    let engine = shared_embedder(&model).unwrap();
+    let file = dir.join("system.wav");
+    let entries = [sys(1000, 3600, "first"), sys(5000, 7600, "second")];
+    let spans = [span(1000, 3600, VOICE_1), span(5000, 7600, VOICE_2)];
+    let run = |limit: usize| {
+        let mut reader = WavSpanReader::open(&file).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let seeds = super::seeds::extract_while(
+            &entries,
+            &[],
+            &engine,
+            &mut reader,
+            &mut SessionVoiceCache::default(),
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            || {
+                let n = checks.get();
+                checks.set(n + 1);
+                n < limit
+            },
+        );
+        (seeds.len(), reader.incomplete())
+    };
+    write_system_wav(&file, 4000, &spans);
+    assert_eq!(run(3), (1, false));
+    assert_eq!(run(usize::MAX), (1, true));
+    write_system_wav(&file, 8000, &spans);
+    assert_eq!(run(usize::MAX), (2, false));
+    write_system_wav(&file, 8000, &[]);
+    assert_eq!(run(usize::MAX), (0, false));
+    fs::remove_dir_all(dir).unwrap();
+}

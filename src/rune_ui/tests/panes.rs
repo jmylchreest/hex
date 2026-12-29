@@ -4839,6 +4839,27 @@ fn voice_recognition_opens_only_from_the_lab_and_keeps_diarization_independent()
 }
 
 #[test]
+fn voice_recognition_reassign_from_history_omits_confirm() {
+    use crate::meeting::voices;
+    let mut book = voices::review_fixture();
+    book.samples[0].confirmed = true;
+    voices::show_fixture(Some(book));
+    let mut rt = runtime("meetings", true, (980.0, 1080.0));
+    rt.state.settings.labs.voice_recognition = true;
+    refresh(&mut rt);
+    tap(&mut rt, "meetings-view/segment1");
+    tap(&mut rt, "voice-history");
+    assert!(rt.find("listen-0").is_some());
+    tap(&mut rt, "sample-more");
+    let reassign = menu_item(&rt, "voice-actions-0", "Reassign…");
+    tap(&mut rt, &reassign);
+    assert!(rt.find("close-review").is_some());
+    assert!(rt.find("assign").is_some());
+    assert!(rt.find("yes").is_none());
+    voices::show_fixture(None);
+}
+
+#[test]
 fn voice_recognition_can_start_a_recording_from_voices() {
     let mut rt = runtime("meetings-empty", true, PANE_SIZE);
     rt.state.settings.labs.voice_recognition = true;

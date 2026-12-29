@@ -10,11 +10,13 @@ pub(super) fn collect(
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
     deadline: Instant,
+    active: impl Fn() -> bool,
 ) -> Vec<(u64, u64, Embedding)> {
     let mut clips = Vec::new();
     let mut attempted = 0;
     for e in entries {
-        if attempted >= 120
+        if !active()
+            || attempted >= 120
             || Instant::now() >= deadline
             || crate::desktop::process_exit::quitting()
         {
@@ -25,7 +27,6 @@ pub(super) fn collect(
         if e.source != MeetingSource::Microphone
             || e.text.trim().is_empty()
             || end.saturating_sub(start) < 800
-            || !wav.covers_ms(end)
             || seeds
                 .iter()
                 .any(|s| s.span.start_ms() < end && start < s.span.end_ms())
@@ -35,6 +36,9 @@ pub(super) fn collect(
                     && start < other.end_ms.saturating_add(150)
             })
         {
+            continue;
+        }
+        if !wav.window_available(end) {
             continue;
         }
         attempted += 1;

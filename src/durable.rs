@@ -95,19 +95,27 @@ pub(crate) struct Staged {
     staging: PathBuf,
 }
 impl Staged {
-    pub(crate) fn commit(self) -> io::Result<()> {
+    fn commit(self) -> io::Result<()> {
+        sync_directory(&self.install()?)
+    }
+    /// A successful rename changes the visible file even if syncing its
+    /// directory later fails. Callers with a memory cache must distinguish them.
+    pub(crate) fn install(mut self) -> io::Result<PathBuf> {
         rename_atomic(&self.staging, &self.path)?;
+        self.staging.clear();
         let parent = self
             .path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        sync_directory(parent)
+        Ok(parent.to_owned())
     }
 }
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.staging);
+        if !self.staging.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.staging);
+        }
     }
 }
 pub(crate) fn stage_private(path: &Path, contents: &[u8]) -> io::Result<Staged> {

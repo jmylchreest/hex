@@ -430,7 +430,7 @@ fn persist_with(
     mut book: Book,
     session: u64,
     microphone: bool,
-    prepare: impl FnOnce(&Book) -> color_eyre::eyre::Result<crate::durable::Staged>,
+    prepare: impl FnOnce(&Book) -> color_eyre::eyre::Result<store::Prepared>,
 ) -> bool {
     if !indexing::current(session) || !enabled(microphone) {
         return true;
@@ -438,7 +438,13 @@ fn persist_with(
     book.allocate_colours();
     book.assess();
     let staged = prepare(&book);
-    let _writer = WRITER.lock().unwrap();
+    // Erasure can hold WRITER while waiting for the stage lock. Never
+    // wait for it while holding a stage, even when the session is stale.
+    let Ok(_writer) = WRITER.try_lock() else {
+        drop(staged);
+        drop(WRITER.lock().unwrap());
+        return !indexing::current(session);
+    };
     let _gate = COMMIT.lock().unwrap();
     if !indexing::current(session) || !enabled(microphone) {
         return true;
@@ -446,15 +452,23 @@ fn persist_with(
     if !snapshot().is_some_and(|latest| Arc::ptr_eq(old, &latest)) {
         return false;
     }
-    if staged.and_then(|file| Ok(file.commit()?)).is_err() {
-        ERROR.store(true, Ordering::Release);
-    } else {
+    if let Ok(outcome) = staged.and_then(store::Prepared::commit) {
+        record_durability(outcome);
         *PREVIEW.lock().unwrap() = None;
         *BOOK.lock().unwrap() = Some(Arc::new(book));
         ERROR.store(false, Ordering::Release);
         REV.fetch_add(1, Ordering::Release);
+    } else {
+        ERROR.store(true, Ordering::Release);
     }
     true
+}
+static UNCERTAIN: AtomicBool = AtomicBool::new(false);
+fn record_durability(outcome: store::Durability) {
+    UNCERTAIN.store(outcome == store::Durability::Uncertain, Ordering::Release);
+}
+pub fn sync_uncertain() -> bool {
+    UNCERTAIN.load(Ordering::Acquire)
 }
 fn track(microphone: bool) -> &'static str {
     if microphone {

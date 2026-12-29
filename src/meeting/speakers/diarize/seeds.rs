@@ -72,6 +72,20 @@ pub(in crate::meeting::speakers) fn extract_seeds(
     cache: &mut SessionVoiceCache,
     deadline: Instant,
 ) -> Vec<Seed> {
+    extract_while(entries, floor_holds, embedder, wav, cache, deadline, || {
+        true
+    })
+}
+
+pub(in crate::meeting::speakers) fn extract_while(
+    entries: &[TranscriptEntry],
+    floor_holds: &[SoloFloorHold],
+    embedder: &CampPlus,
+    wav: &mut WavSpanReader,
+    cache: &mut SessionVoiceCache,
+    deadline: Instant,
+    active: impl Fn() -> bool,
+) -> Vec<Seed> {
     let windows = candidate_windows(entries, wav.source());
     if windows.is_empty() {
         return Vec::new();
@@ -80,7 +94,7 @@ pub(in crate::meeting::speakers) fn extract_seeds(
     let mut seeds = Vec::with_capacity(take);
 
     for step in 0..take {
-        if Instant::now() >= deadline || crate::desktop::process_exit::quitting() {
+        if !active() || Instant::now() >= deadline || crate::desktop::process_exit::quitting() {
             break;
         }
         let idx = if take == 1 {
@@ -90,7 +104,7 @@ pub(in crate::meeting::speakers) fn extract_seeds(
         };
         let span = windows[idx];
         let (start_ms, end_ms) = (span.start_ms(), span.end_ms());
-        if !wav.covers_ms(end_ms) {
+        if !wav.window_available(end_ms) {
             continue;
         }
         let Some((embedding, stats)) = cache.embed_span(embedder, wav, start_ms, end_ms) else {
@@ -100,9 +114,15 @@ pub(in crate::meeting::speakers) fn extract_seeds(
             continue;
         }
         let mid_ms = start_ms + (end_ms - start_ms) / 2;
+        if !active() {
+            break;
+        }
         let Some(left_emb) = embed_half(embedder, wav, cache, start_ms, mid_ms) else {
             continue;
         };
+        if !active() {
+            break;
+        }
         let Some(right_emb) = embed_half(embedder, wav, cache, mid_ms, end_ms) else {
             continue;
         };

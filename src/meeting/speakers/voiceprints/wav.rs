@@ -13,6 +13,7 @@ pub(in crate::meeting::speakers) struct WavSpanReader {
     offset_ms: u64,
     data_offset: u64,
     total_frames: usize,
+    incomplete: bool,
     channels: usize,
     sample_kind: SampleKind,
 }
@@ -96,6 +97,7 @@ impl WavSpanReader {
                     offset_ms: track_offset(path),
                     data_offset: body,
                     total_frames: (data_bytes as usize) / frame_bytes,
+                    incomplete: false,
                     channels,
                     sample_kind: kind,
                 });
@@ -111,6 +113,17 @@ impl WavSpanReader {
         })
     }
 
+    // Recognition retries an incomplete pass. Silence and low-quality
+    // speech are successful reads and must not schedule another pass.
+    pub(in crate::meeting::speakers) fn incomplete(&self) -> bool {
+        self.incomplete
+    }
+    pub(in crate::meeting::speakers) fn window_available(&mut self, end: u64) -> bool {
+        let available = self.covers_ms(end);
+        self.incomplete |= !available;
+        available
+    }
+
     /// Maximum audio window read per span (12 s covers CAM++'s three 2.0 s crops).
     const MAX_READ_SPAN_MS: u64 = 12_000;
 
@@ -121,6 +134,12 @@ impl WavSpanReader {
         start_ms: u64,
         end_ms: u64,
     ) -> Option<(Vec<f32>, bool)> {
+        let result = self.read_window(start_ms, end_ms);
+        self.incomplete |= !matches!(result, Some((_, true)));
+        result
+    }
+
+    fn read_window(&mut self, start_ms: u64, end_ms: u64) -> Option<(Vec<f32>, bool)> {
         let Some(end_ms) = end_ms.checked_sub(self.offset_ms) else {
             return Some((Vec::new(), false));
         };
