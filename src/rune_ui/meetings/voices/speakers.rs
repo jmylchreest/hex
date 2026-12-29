@@ -88,11 +88,14 @@ impl Key {
                 .take_while(|s| s.start < end)
                 .filter(|s| s.microphone == t.mine && s.end > t.start_ms);
             let Some(hit) = hits.next() else { continue };
-            let mut confirmed = hit.confirmed;
+            let mut through = hit.end;
+            let mut confirmed = hit.confirmed && hit.start <= t.start_ms;
             if hits.all(|s| {
-                confirmed &= s.confirmed;
+                confirmed &= s.confirmed && s.start <= through;
+                through = through.max(s.end);
                 s.voice == hit.voice
             }) {
+                confirmed &= through >= end;
                 // Keep a call app's explicit name until a human confirms a different match.
                 if !confirmed
                     && t.name

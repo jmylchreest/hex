@@ -25,8 +25,8 @@ pub use indexing::{finished, reconcile, scan};
 mod profiles;
 mod quality;
 pub use profiles::{
-    Confirmation, MoveTo, clear, confirm, delete_sample, flush_edits, move_sample, pending_indices,
-    save_failed, save_profile, saving,
+    Confirmation, Erasure, MoveTo, clear, confirm, delete_sample, dismiss_erasure, erasure,
+    flush_edits, move_sample, pending_indices, save_failed, save_profile, saving,
 };
 pub use quality::Quality;
 mod store;
@@ -267,7 +267,7 @@ impl Book {
                 continue;
             }
             if s.clip.is_empty()
-                && crate::labs::voice_recognition()
+                && enabled(s.microphone)
                 && !profiles::closing()
                 && let Some((pcm, true)) = audio(&s.meeting, s.microphone)
                     .and_then(|mut wav| wav.read_range_ms(s.start, s.end))
@@ -413,25 +413,48 @@ fn publish(mut book: Option<Book>) {
     ERROR.store(false, Ordering::Relaxed);
     REV.fetch_add(1, Ordering::Release);
 }
-fn persist(book: Book, session: u64, microphone: bool) {
-    persist_with(book, session, microphone, store::save);
+// Only the final replacement competes with changes to opt-in settings.
+// No credential lookup, model work or encoding runs under this lock.
+static COMMIT: Mutex<()> = Mutex::new(());
+pub(crate) fn publish_settings(change: impl FnOnce() -> bool) {
+    let _gate = COMMIT.lock().unwrap();
+    if change() {
+        profiles::SESSION.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
+// False means a review edit won the race. Reuse the extracted embeddings
+// but rank them again against the latest profile snapshot.
 fn persist_with(
+    old: &Arc<Book>,
     mut book: Book,
     session: u64,
     microphone: bool,
-    save: impl FnOnce(&Book) -> color_eyre::eyre::Result<()>,
-) {
-    book.allocate_colours();
+    prepare: impl FnOnce(&Book) -> color_eyre::eyre::Result<crate::durable::Staged>,
+) -> bool {
     if !indexing::current(session) || !enabled(microphone) {
-        return;
+        return true;
     }
-    if save(&book).is_err() {
-        ERROR.store(true, Ordering::Relaxed);
-    } else if indexing::current(session) {
-        publish(Some(book));
+    book.allocate_colours();
+    book.assess();
+    let staged = prepare(&book);
+    let _writer = WRITER.lock().unwrap();
+    let _gate = COMMIT.lock().unwrap();
+    if !indexing::current(session) || !enabled(microphone) {
+        return true;
     }
+    if !snapshot().is_some_and(|latest| Arc::ptr_eq(old, &latest)) {
+        return false;
+    }
+    if staged.and_then(|file| Ok(file.commit()?)).is_err() {
+        ERROR.store(true, Ordering::Release);
+    } else {
+        *PREVIEW.lock().unwrap() = None;
+        *BOOK.lock().unwrap() = Some(Arc::new(book));
+        ERROR.store(false, Ordering::Release);
+        REV.fetch_add(1, Ordering::Release);
+    }
+    true
 }
 fn track(microphone: bool) -> &'static str {
     if microphone {

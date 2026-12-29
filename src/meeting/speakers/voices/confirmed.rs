@@ -8,9 +8,9 @@ type Labels = Vec<(u64, u64, String)>;
 // Journal only changed intervals in the same encrypted transaction as
 // the fingerprints. Replaying a patch after a crash is idempotent.
 pub(super) type Pending = BTreeMap<String, Vec<(u64, u64, Option<String>)>>;
-static FAILED: AtomicBool = AtomicBool::new(false);
+static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 pub fn failed() -> bool {
-    FAILED.load(Ordering::Acquire)
+    !FAILED.lock().unwrap().is_empty()
 }
 
 fn labels(book: &Book) -> BTreeMap<(String, u64, u64), (u64, String)> {
@@ -42,11 +42,20 @@ pub(super) fn stage(before: &Book, after: &mut Book, forgotten: &BTreeSet<u64>) 
     }
 }
 pub(super) fn recover(book: &Book) {
-    let failed = !book.pending_labels.is_empty()
-        && crate::meeting::root()
-            .and_then(|root| sync(&root, &book.pending_labels))
-            .is_err();
-    FAILED.store(failed, Ordering::Release);
+    let pending = &book.pending_labels;
+    let failed = if pending.is_empty() {
+        BTreeSet::new()
+    } else {
+        crate::meeting::root().map_or_else(
+            |_| pending.keys().cloned().collect(),
+            |root| sync(&root, pending),
+        )
+    };
+    *FAILED.lock().unwrap() = failed;
+}
+pub(super) fn retain_failed(pending: &mut Pending) {
+    let failed = FAILED.lock().unwrap();
+    pending.retain(|id, _| failed.contains(id));
 }
 fn patch(labels: &mut Labels, edits: &[(u64, u64, Option<String>)]) {
     for (start, end, name) in edits {
@@ -57,29 +66,33 @@ fn patch(labels: &mut Labels, edits: &[(u64, u64, Option<String>)]) {
     }
     labels.sort();
 }
-fn sync(root: &Path, pending: &Pending) -> Result<()> {
-    for (id, edits) in pending {
-        if Path::new(id).file_name().and_then(|s| s.to_str()) != Some(id) {
-            continue;
-        }
-        let dir = root.join(id);
-        if dir.is_symlink() || !dir.join("manifest.json").try_exists()? {
-            continue;
-        }
-        let file = dir.join(FILE);
-        if file.is_symlink() {
-            return Err(color_eyre::eyre::eyre!("Unexpected speaker label link"));
-        }
-        let mut labels: Labels = if file.try_exists()? {
-            serde_json::from_slice(&std::fs::read(&file)?)?
-        } else {
-            Vec::new()
-        };
-        let before = labels.clone();
-        patch(&mut labels, edits);
-        if before != labels {
-            crate::durable::write_private(&file, &serde_json::to_vec(&labels)?)?;
-        }
+fn sync(root: &Path, pending: &Pending) -> BTreeSet<String> {
+    pending
+        .iter()
+        .filter_map(|(id, edits)| sync_one(root, id, edits).err().map(|_| id.clone()))
+        .collect()
+}
+fn sync_one(root: &Path, id: &str, edits: &[(u64, u64, Option<String>)]) -> Result<()> {
+    if Path::new(id).file_name().and_then(|s| s.to_str()) != Some(id) {
+        return Ok(());
+    }
+    let dir = root.join(id);
+    if dir.is_symlink() || !dir.join("manifest.json").try_exists()? {
+        return Ok(());
+    }
+    let file = dir.join(FILE);
+    if file.is_symlink() {
+        return Err(color_eyre::eyre::eyre!("Unexpected speaker label link"));
+    }
+    let mut labels: Labels = if file.try_exists()? {
+        serde_json::from_slice(&std::fs::read(&file)?)?
+    } else {
+        Vec::new()
+    };
+    let before = labels.clone();
+    patch(&mut labels, edits);
+    if before != labels {
+        crate::durable::write_private(&file, &serde_json::to_vec(&labels)?)?;
     }
     Ok(())
 }
@@ -91,23 +104,18 @@ pub(super) fn apply(dir: &Path, speakers: &mut Speakers, entries: &mut [Transcri
     let Ok(bytes) = std::fs::read(file) else {
         return;
     };
-    let Ok(labels) = serde_json::from_slice::<Labels>(&bytes) else {
+    let Ok(mut labels) = serde_json::from_slice::<Labels>(&bytes) else {
         return;
     };
+    labels.sort_by_key(|l| l.0);
     let mut ids = BTreeMap::new();
     for e in entries
         .iter_mut()
         .filter(|e| e.source == MeetingSource::System)
     {
-        let mut hits = labels
-            .iter()
-            .filter(|(start, end, _)| *start < e.end_ms && *end > e.start_ms);
-        let Some((_, _, name)) = hits.next() else {
+        let Some(name) = covered_name(&labels, e.start_ms, e.end_ms) else {
             continue;
         };
-        if hits.any(|(_, _, other)| other != name) {
-            continue;
-        }
         if let Some(clean) = SpeakerName::parse(name) {
             e.speaker = Some(
                 ids.entry(name)
@@ -160,13 +168,85 @@ fn failed_label_write_recovers_without_overwriting_unreadable_data() {
     std::fs::write(dir.join("manifest.json"), "{}").unwrap();
     let file = dir.join(FILE);
     std::fs::write(&file, "incomplete").unwrap();
-    let pending = Pending::from([("example".into(), vec![(0, 1000, Some("Guest".into()))])]);
-    assert!(sync(&root, &pending).is_err());
+    let mut pending = Pending::from([("example".into(), vec![(0, 1000, Some("Guest".into()))])]);
+    let other = root.join("later");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("manifest.json"), "{}").unwrap();
+    pending.insert("later".into(), pending["example"].clone());
+    assert_eq!(
+        sync(&root, &pending),
+        BTreeSet::from(["example".to_owned()])
+    );
+    let healthy: Labels =
+        serde_json::from_slice(&std::fs::read(other.join(FILE)).unwrap()).unwrap();
+    assert_eq!(healthy, vec![(0, 1000, "Guest".into())]);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "incomplete");
     std::fs::write(&file, "[]").unwrap();
-    sync(&root, &pending).unwrap();
-    sync(&root, &pending).unwrap();
+    assert!(sync(&root, &pending).is_empty());
+    assert!(sync(&root, &pending).is_empty());
     let saved: Labels = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved, vec![(0, 1000, "Guest".into())]);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn covered_name(labels: &Labels, start: u64, end: u64) -> Option<&str> {
+    let mut through = start;
+    let mut name = None;
+    for (a, b, n) in labels.iter().take_while(|l| l.0 < end) {
+        if *b <= start || a >= b {
+            continue;
+        }
+        if *a > through || name.is_some_and(|old| old != n.as_str()) {
+            return None;
+        }
+        through = through.max(*b);
+        name = Some(n.as_str());
+    }
+    name.filter(|_| start < end && through >= end)
+}
+
+#[test]
+fn attribution_requires_complete_unambiguous_coverage() {
+    for (a, b) in [(0, 3), (3, 12), (0, 11)] {
+        assert_eq!(covered_name(&vec![(a, b, "A".into())], 0, 12), None);
+    }
+    for (a, b, n, want) in [
+        (4, 12, "A", None),
+        (3, 12, "B", None),
+        (1, 2, "B", None),
+        (3, 12, "A", Some("A")),
+    ] {
+        let labels = vec![
+            (0, if b == 2 { 12 } else { 3 }, "A".into()),
+            (a, b, n.into()),
+        ];
+        assert_eq!(covered_name(&labels, 0, 12), want);
+    }
+}
+
+#[test]
+fn reload_preserves_existing_speaker_until_all_windows_agree() {
+    let dir = std::env::temp_dir().join(format!("attribution-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (labels, expected) in [
+        (vec![(0, 3, "A")], "Original"),
+        (vec![(3, 12, "B"), (0, 3, "A")], "Original"),
+        (vec![(0, 3, "A"), (4, 12, "A")], "Original"),
+        (vec![(3, 12, "A"), (0, 3, "A")], "A"),
+    ] {
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&labels).unwrap()).unwrap();
+        let mut speakers = Speakers::default();
+        let mut entry = TranscriptEntry::new(MeetingSource::System, 0, 12, "example");
+        entry.speaker =
+            Some(speakers.add(SpeakerName::parse("Original").unwrap(), NameSource::User));
+        apply(&dir, &mut speakers, std::slice::from_mut(&mut entry));
+        assert_eq!(
+            speakers
+                .name(entry.speaker.as_ref().unwrap())
+                .unwrap()
+                .as_str(),
+            expected
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

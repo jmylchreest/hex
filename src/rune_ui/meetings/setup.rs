@@ -46,7 +46,8 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                     |ui: &mut Ui, _| {
                         ui.update(|settings| settings.meetings.enabled = true);
                     },
-                )),
+                ))
+                .children(super::voices::erase_control(ui, p)),
         );
     if p.viewport.1 > 0.0 && p.viewport.1 < 540.0 {
         super::super::scroll_body(

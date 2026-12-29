@@ -75,7 +75,7 @@ pub fn scan(root: &Path, meetings: &[Arc<Meeting>]) {
 }
 pub fn reconcile(enabled: bool) {
     if !enabled {
-        profiles::close(false);
+        profiles::close(None);
         RETRIES.lock().unwrap().0.clear();
     }
 }
@@ -215,88 +215,89 @@ fn index_track(
         .unwrap()
         .0
         .remove(&(id.to_owned(), microphone));
-    let _lock = WRITER.lock().unwrap();
-    if !enabled(microphone) || !current(session) {
-        return;
-    }
-    let Some(old) = snapshot() else { return };
-    if old.processed(id, microphone) {
-        return;
-    }
-    let mut book = (*old).clone();
-    if !book.model.is_empty() && book.model != model::CAMPPLUS.sha256 {
-        ERROR.store(true, Ordering::Relaxed);
-        return;
-    }
-    book.model = model::CAMPPLUS.sha256.into();
-    // Older libraries already processed the strict seeds. Never replay
-    // those edits (including ignored samples) during the one-time upgrade.
-    let add_seeds = if microphone {
-        book.discovered_mic.insert(id.to_owned());
-        book.indexed_mic.insert(id.to_owned())
-    } else {
-        book.indexed.insert(id.to_owned())
-    };
-    let strict = seeds
-        .iter()
-        .filter(|_| add_seeds)
-        .map(|s| (s.span.start_ms(), s.span.end_ms(), &s.embedding, false));
-    let review = extra.iter().map(|(a, b, v)| (*a, *b, v, true));
-    for (start, end, embedding, review_only) in strict.chain(review) {
-        if review_only
-            && book
-                .samples
-                .iter()
-                .any(|s| s.meeting == id && s.microphone && s.start < end && s.end > start)
-        {
-            continue;
+    while enabled(microphone) && current(session) {
+        let Some(old) = snapshot() else { return };
+        if old.processed(id, microphone) {
+            return;
         }
-        let vector = embedding.as_slice().to_vec();
-        let (matched, candidate) = if review_only {
-            (discovery::group(&book, id, &vector), None)
+        let mut book = (*old).clone();
+        if !book.model.is_empty() && book.model != model::CAMPPLUS.sha256 {
+            ERROR.store(true, Ordering::Relaxed);
+            return;
+        }
+        book.model = model::CAMPPLUS.sha256.into();
+        // Older libraries already processed the strict seeds. Never replay
+        // those edits (including ignored samples) during the one-time upgrade.
+        let add_seeds = if microphone {
+            book.discovered_mic.insert(id.to_owned());
+            book.indexed_mic.insert(id.to_owned())
         } else {
-            book.rank(&vector)
+            book.indexed.insert(id.to_owned())
         };
-        let voice = matched.unwrap_or_else(|| book.create());
-        let suggestion = entries
+        let strict = seeds
             .iter()
-            .find(|e| {
-                !microphone
-                    && e.source == MeetingSource::System
-                    && e.start_ms <= (start + (end - start) / 2)
-                    && e.end_ms > (start + (end - start) / 2)
-            })
-            .and_then(|e| speakers.name(e.speaker.as_ref()?))
-            .map(|n| n.as_str().to_owned());
-        let mut clip = Vec::new();
-        if book.clips
-            && book
-                .samples
+            .filter(|_| add_seeds)
+            .map(|s| (s.span.start_ms(), s.span.end_ms(), &s.embedding, false));
+        let review = extra.iter().map(|(a, b, v)| (*a, *b, v, true));
+        for (start, end, embedding, review_only) in strict.chain(review) {
+            if !current(session) {
+                return;
+            }
+            if review_only
+                && book
+                    .samples
+                    .iter()
+                    .any(|s| s.meeting == id && s.microphone && s.start < end && s.end > start)
+            {
+                continue;
+            }
+            let vector = embedding.as_slice().to_vec();
+            let (matched, candidate) = if review_only {
+                (discovery::group(&book, id, &vector), None)
+            } else {
+                book.rank(&vector)
+            };
+            let voice = matched.unwrap_or_else(|| book.create());
+            let suggestion = entries
                 .iter()
-                .filter(|s| s.voice == voice && !s.clip.is_empty())
-                .count()
-                < 3
-            && let Some((pcm, true)) = wav.read_range_ms(start, end)
-        {
-            clip = pcm.into_iter().map(|x| (x * 32767.) as i16).collect();
+                .find(|e| {
+                    !microphone
+                        && e.source == MeetingSource::System
+                        && e.start_ms <= (start + (end - start) / 2)
+                        && e.end_ms > (start + (end - start) / 2)
+                })
+                .and_then(|e| speakers.name(e.speaker.as_ref()?))
+                .map(|n| n.as_str().to_owned());
+            let mut clip = Vec::new();
+            if book.clips
+                && book
+                    .samples
+                    .iter()
+                    .filter(|s| s.voice == voice && !s.clip.is_empty())
+                    .count()
+                    < 3
+                && let Some((pcm, true)) = wav.read_range_ms(start, end)
+            {
+                clip = pcm.into_iter().map(|x| (x * 32767.) as i16).collect();
+            }
+            book.samples.push(Sample {
+                meeting: id.to_owned(),
+                microphone,
+                start,
+                end,
+                voice,
+                confirmed: false,
+                review_only,
+                suggestion,
+                vector,
+                clip,
+                candidate,
+                history: Vec::new(),
+            });
         }
-        book.samples.push(Sample {
-            meeting: id.to_owned(),
-            microphone,
-            start,
-            end,
-            voice,
-            confirmed: false,
-            review_only,
-            suggestion,
-            vector,
-            clip,
-            candidate,
-            history: Vec::new(),
-        });
-    }
-    if enabled(microphone) && current(session) {
-        persist(book, session, microphone);
+        if persist_with(&old, book, session, microphone, store::prepare) {
+            return;
+        }
     }
 }
 

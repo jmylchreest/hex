@@ -86,12 +86,36 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 fn write_with_mode(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
-    let path = &symlink_target(path)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staging = staging_path(path);
+    stage(path, contents, private)?.commit()
+}
+
+/// A flushed replacement that can still be discarded if its input changed.
+pub(crate) struct Staged {
+    path: PathBuf,
+    staging: PathBuf,
+}
+impl Staged {
+    pub(crate) fn commit(self) -> io::Result<()> {
+        rename_atomic(&self.staging, &self.path)?;
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        sync_directory(parent)
+    }
+}
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.staging);
+    }
+}
+pub(crate) fn stage_private(path: &Path, contents: &[u8]) -> io::Result<Staged> {
+    stage(path, contents, true)
+}
+fn stage(path: &Path, contents: &[u8], private: bool) -> io::Result<Staged> {
+    let path = symlink_target(path)?;
+    let staging = staging_path(&path);
     let written = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -106,11 +130,11 @@ fn write_with_mode(path: &Path, contents: &[u8], private: bool) -> io::Result<()
         file.write_all(contents)?;
         file.sync_all()
     })();
-    if let Err(error) = written.and_then(|()| rename_atomic(&staging, path)) {
+    if let Err(error) = written {
         let _ = fs::remove_file(&staging);
         return Err(error);
     }
-    sync_directory(parent)
+    Ok(Staged { path, staging })
 }
 
 /// Follows `path`'s symlinks to the file they finally name, which need not

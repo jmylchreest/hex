@@ -107,7 +107,7 @@ pub fn speaker_diarization() -> bool {
     feature_on(Feature::SpeakerDiarization)
 }
 pub fn voice_recognition() -> bool {
-    feature_on(Feature::VoiceRecognition)
+    crate::app_settings::meetings_enabled() && feature_on(Feature::VoiceRecognition)
 }
 
 /// Labs › Name voices from call apps: with Speaker names and Speaker

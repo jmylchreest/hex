@@ -61,7 +61,25 @@ fn next_hue(name: &str, separation: &[u16; 360]) -> u16 {
 // Hide snapshots immediately on disable. Accepted edits finish in order,
 // then the same writer drops the book before another session can load.
 static CLOSING: AtomicBool = AtomicBool::new(false);
-static ERASE: AtomicBool = AtomicBool::new(false);
+type EraseJob = Box<dyn FnOnce() -> bool + Send>;
+static ERASE: Mutex<Option<EraseJob>> = Mutex::new(None);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Erasure {
+    Idle,
+    Deleting,
+    Deleted,
+    Failed,
+}
+static ERASURE: Mutex<Erasure> = Mutex::new(Erasure::Idle);
+pub fn erasure() -> Erasure {
+    *ERASURE.lock().unwrap()
+}
+pub fn dismiss_erasure() {
+    let mut state = ERASURE.lock().unwrap();
+    if *state == Erasure::Deleted {
+        *state = Erasure::Idle;
+    }
+}
 pub(super) static SESSION: AtomicU64 = AtomicU64::new(0);
 pub(super) fn closing() -> bool {
     CLOSING.load(Ordering::Acquire)
@@ -71,18 +89,38 @@ pub fn flush_edits() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-pub fn clear() {
-    close(true);
+pub fn clear(wake: impl FnOnce() + Send + 'static) {
+    queue_erase(|| store::erase().is_ok(), wake);
 }
-pub(super) fn close(erase: bool) {
+fn queue_erase(
+    erase: impl FnOnce() -> bool + Send + 'static,
+    wake: impl FnOnce() + Send + 'static,
+) {
+    close(Some(Box::new(move || {
+        let ok = erase();
+        *ERASURE.lock().unwrap() = if ok {
+            Erasure::Deleted
+        } else {
+            Erasure::Failed
+        };
+        wake();
+        ok
+    })));
+}
+pub(super) fn close(erase: Option<EraseJob>) {
     let _queue = REQUESTS.lock().unwrap();
-    SESSION.fetch_add(1, Ordering::AcqRel);
-    if !erase && !saving() && BOOK.lock().unwrap().is_none() && !busy() && WRITER.try_lock().is_ok()
+    publish_settings(|| true);
+    if erase.is_none()
+        && !saving()
+        && BOOK.lock().unwrap().is_none()
+        && !busy()
+        && WRITER.try_lock().is_ok()
     {
         return;
     }
-    if erase {
-        ERASE.store(true, Ordering::Release);
+    if erase.is_some() {
+        *ERASURE.lock().unwrap() = Erasure::Deleting;
+        *ERASE.lock().unwrap() = erase;
     }
     CLOSING.store(true, Ordering::Release);
     if !SAVING.swap(true, Ordering::AcqRel) {
@@ -153,7 +191,7 @@ enum Action {
     Move(Confirmation, MoveTo),
     Profile(Edit),
     Confirm(Confirmation),
-    Delete(Confirmation, bool),
+    Delete(Confirmation),
 }
 type Request = (Action, Box<dyn Fn() + Send>);
 static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
@@ -180,8 +218,8 @@ pub fn confirm(clip: Confirmation, wake: impl Fn() + Send + 'static) {
 pub fn move_sample(clip: Confirmation, target: MoveTo, wake: impl Fn() + Send + 'static) {
     enqueue(Action::Move(clip, target), Box::new(wake));
 }
-pub fn delete_sample(clip: Confirmation, confirmed: bool, wake: impl Fn() + Send + 'static) {
-    enqueue(Action::Delete(clip, confirmed), Box::new(wake));
+pub fn delete_sample(clip: Confirmation, wake: impl Fn() + Send + 'static) {
+    enqueue(Action::Delete(clip), Box::new(wake));
 }
 pub fn save_profile(edit: Edit, wake: impl Fn() + Send + 'static) {
     if matches!(
@@ -231,14 +269,14 @@ fn drain() {
         if queue.is_empty() && closing() {
             drop(queue);
             let _lock = WRITER.lock().unwrap();
-            let erase = ERASE.swap(false, Ordering::AcqRel);
-            let failed = erase && store::erase().is_err();
+            let erase = ERASE.lock().unwrap().take();
+            let failed = erase.is_some_and(|run| !run());
             publish(None);
             if failed {
                 ERROR.store(true, Ordering::Release);
             }
             queue = REQUESTS.lock().unwrap();
-            if !ERASE.load(Ordering::Acquire) {
+            if ERASE.lock().unwrap().is_none() {
                 CLOSING.store(false, Ordering::Release);
             }
         }
@@ -258,9 +296,17 @@ fn drain() {
 
 // Confirm the actual clip the user saw even if another save shifted indices.
 // Apply all human choices before reconsidering any remaining provisional ones.
-fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
+#[cfg(test)]
+fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool, usize)> {
+    update_with(old, batch, |_| {})
+}
+fn update_with(
+    old: &Book,
+    batch: &[Request],
+    preview: impl FnOnce(&Book),
+) -> Option<(Book, bool, usize)> {
     let mut updated = old.clone();
-    let mut changed = false;
+    let mut applied = 0;
     let mut labels = false;
     let mut feedback = false;
     for (action, _) in batch {
@@ -315,15 +361,11 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
                 feedback |= !matches!(edit, Edit::Restore(_));
                 updated.apply_edit(edit);
             }
-            Action::Delete(c, confirmed) => {
-                let Some(i) = updated
-                    .samples
-                    .iter()
-                    .position(|s| c.matches(s) && s.confirmed == *confirmed)
-                else {
+            Action::Delete(c) => {
+                let Some(i) = updated.samples.iter().position(|s| c.matches(s)) else {
                     continue;
                 };
-                labels |= *confirmed && !updated.samples[i].microphone;
+                labels |= updated.samples[i].confirmed && !updated.samples[i].microphone;
                 updated.edit(Edit::Delete(i));
             }
             Action::Confirm(c) => {
@@ -340,13 +382,19 @@ fn update(old: &Book, batch: &[Request]) -> Option<(Book, bool)> {
             }
             _ => continue,
         }
-        changed = true;
+        applied += 1;
     }
     if feedback || batch.iter().any(|(a, _)| matches!(a, Action::Move(..))) {
-        updated.finish_edit(feedback);
+        updated.finish_edit(false);
         updated.allocate_colours();
+        if feedback && updated.samples.iter().any(|s| !s.confirmed) {
+            // Show the direct edit before matching every provisional sample
+            // against the new anchors. Only the final snapshot goes to disk.
+            preview(&updated);
+            updated.finish_edit(true);
+        }
     }
-    changed.then_some((updated, labels))
+    (applied > 0).then_some((updated, labels, batch.len() - applied))
 }
 
 fn prepare_samples(old: &Book, updated: &mut Book) {
@@ -377,15 +425,34 @@ fn prepare_samples(old: &Book, updated: &mut Book) {
 }
 
 fn apply(batch: &[Request]) {
+    apply_with(batch, store::save);
+}
+fn apply_with(batch: &[Request], save: impl FnOnce(&Book) -> color_eyre::eyre::Result<()>) {
     let _lock = WRITER.lock().unwrap();
     let Some(old) = BOOK.lock().unwrap().clone() else {
         FAILED.store(true, Ordering::Release);
         return;
     };
-    let Some((mut updated, labels)) = update(&old, batch) else {
+    let mut previewed = false;
+    let Some((mut updated, labels, rejected)) = update_with(&old, batch, |direct| {
+        let mut preview = direct.clone();
+        preview.assess();
+        if preview.samples.len() != old.samples.len() {
+            *PREVIEW.lock().unwrap() = None;
+        }
+        *BOOK.lock().unwrap() = Some(Arc::new(preview));
+        REV.fetch_add(1, Ordering::Release);
+        previewed = true;
+        for (_, wake) in batch {
+            wake();
+        }
+    }) else {
         FAILED.store(true, Ordering::Release);
         return;
     };
+    if rejected > 0 {
+        FAILED.store(true, Ordering::Release);
+    }
     if batch.iter().any(|(a, _)| {
         matches!(
             a,
@@ -402,9 +469,7 @@ fn apply(batch: &[Request]) {
         }
         prepare_samples(&old, &mut updated);
     }
-    if !confirmed::failed() {
-        updated.pending_labels.clear();
-    }
+    confirmed::retain_failed(&mut updated.pending_labels);
     if labels {
         let forgotten = batch
             .iter()
@@ -418,10 +483,12 @@ fn apply(batch: &[Request]) {
     let updated = Arc::new(updated);
     *BOOK.lock().unwrap() = Some(updated.clone());
     REV.fetch_add(1, Ordering::Release);
-    for (_, wake) in batch {
-        wake();
+    if !previewed {
+        for (_, wake) in batch {
+            wake();
+        }
     }
-    if store::save(&updated).is_err() {
+    if save(&updated).is_err() {
         *BOOK.lock().unwrap() = Some(old);
         REV.fetch_add(1, Ordering::Release);
         FAILED.store(true, Ordering::Release);
@@ -472,7 +539,7 @@ fn rapid_confirmations_follow_the_clip_and_precede_reconsideration() {
         })
         .collect();
     book.samples.reverse();
-    let (updated, _) = update(&book, &batch).unwrap();
+    let (updated, _, _) = update(&book, &batch).unwrap();
     assert!(updated.samples.iter().all(|s| s.confirmed));
     assert_eq!(updated.samples[0].voice, 2);
     assert_eq!(updated.samples[1].voice, 1);
@@ -486,15 +553,36 @@ fn queued_deletion_follows_the_sample_and_removes_empty_profiles() {
     let first = Confirmation::new(&b.samples[0]);
     let second = Confirmation::new(&b.samples[1]);
     let batch: Vec<Request> = vec![
-        (Action::Delete(first, false), Box::new(|| {})),
-        (Action::Delete(second, false), Box::new(|| {})),
+        (Action::Delete(first), Box::new(|| {})),
+        (Action::Delete(second), Box::new(|| {})),
     ];
-    let (empty, labels) = update(&b, &batch).unwrap();
+    let (empty, labels, _) = update(&b, &batch).unwrap();
     assert!(!labels && empty.samples.is_empty() && empty.names.is_empty());
-    b.samples[0].confirmed = true;
-    let (kept, _) = update(&b, &batch).unwrap();
+    b.samples[0].voice = 2;
+    let (kept, _, rejected) = update(&b, &batch).unwrap();
+    assert_eq!(rejected, 1);
     assert_eq!(kept.samples.len(), 1);
-    assert!(kept.samples[0].confirmed);
+}
+
+#[test]
+fn deletion_after_confirmation_follows_order_across_batches() {
+    let mut b = review_fixture();
+    b.samples[0].microphone = false;
+    let clip = Confirmation::new(&b.samples[0]);
+    let batch: Vec<Request> = vec![
+        (Action::Confirm(clip.clone()), Box::new(|| {})),
+        (
+            Action::Profile(Edit::Rename(2, "Guest".into())),
+            Box::new(|| {}),
+        ),
+        (Action::Delete(clip), Box::new(|| {})),
+    ];
+    let (confirmed, _, _) = update(&b, &batch[..1]).unwrap();
+    for (book, start) in [(&b, 0), (&confirmed, 1)] {
+        let (saved, labels, rejected) = update(book, &batch[start..]).unwrap();
+        assert!(labels && rejected == 0 && saved.samples.len() == 1);
+        assert_eq!(saved.names[&saved.samples[0].voice], "Guest");
+    }
 }
 
 #[test]
@@ -508,7 +596,7 @@ fn moving_the_last_sample_publishes_the_destination_and_can_be_undone() {
     let source = Confirmation::new(&b.samples[1]);
     let batch: Vec<Request> = vec![(Action::Move(source.clone(), MoveTo::New), Box::new(|| {}))];
     let start = Instant::now();
-    let (mut moved, labels) = update(&b, &batch).unwrap();
+    let (mut moved, labels, _) = update(&b, &batch).unwrap();
     prepare_samples(&b, &mut moved);
     eprintln!("METRIC last_sample_ready_before_save={:?}", start.elapsed());
     assert!(!labels);
@@ -521,7 +609,7 @@ fn moving_the_last_sample_publishes_the_destination_and_can_be_undone() {
         Action::Move(Confirmation::new(&moved.samples[1]), MoveTo::Previous(2)),
         Box::new(|| {}),
     )];
-    let (restored, _) = update(&moved, &undo).unwrap();
+    let (restored, _, _) = update(&moved, &undo).unwrap();
     assert_eq!(restored.names, b.names);
     assert!(!restored.samples[1].confirmed);
 }
@@ -536,13 +624,13 @@ fn queued_reassignment_survives_a_shifted_index_and_checks_the_target() {
     b.samples.insert(0, extra);
     let clip = Confirmation::new(&b.samples[2]);
     let batch: Vec<Request> = vec![
-        (Action::Delete(deleted, false), Box::new(|| {})),
+        (Action::Delete(deleted), Box::new(|| {})),
         (
             Action::Move(clip.clone(), MoveTo::Existing(1)),
             Box::new(|| {}),
         ),
     ];
-    let (moved, labels) = update(&b, &batch).unwrap();
+    let (moved, labels, _) = update(&b, &batch).unwrap();
     assert!(labels && moved.samples[1].confirmed);
     assert_eq!(clip.destination(&moved, MoveTo::Existing(1)), Some(1));
     assert!(update(&moved, &batch).is_none());
@@ -561,7 +649,7 @@ fn retention_and_forget_apply_to_the_latest_book() {
         (Action::Profile(Edit::Forget(1)), Box::new(|| {})),
         (Action::Profile(Edit::Clips(false)), Box::new(|| {})),
     ];
-    let (saved, _) = update(&b, &batch).unwrap();
+    let (saved, _, _) = update(&b, &batch).unwrap();
     assert!(!saved.clips && saved.samples.iter().all(|s| s.voice == 2 && !s.saved()));
     assert_eq!(saved.samples.len(), 2);
 }
@@ -571,10 +659,127 @@ fn closing_hides_the_library_before_the_writer_finishes() {
     let writer = WRITER.lock().unwrap();
     publish(Some(review_fixture()));
     let generation = SESSION.load(Ordering::Acquire);
-    close(false);
+    close(None);
     assert!(snapshot().is_none() && saving());
     assert_ne!(SESSION.load(Ordering::Acquire), generation);
     drop(writer);
     flush_edits();
     assert!(snapshot().is_none() && !closing());
+}
+
+#[test]
+fn shutdown_waits_for_queued_erase_and_retry() {
+    let writer = WRITER.lock().unwrap();
+    queue_erase(|| false, || {});
+    assert!(saving());
+    assert!(erasure() == Erasure::Deleting);
+    drop(writer);
+    flush_edits();
+    assert!(erasure() == Erasure::Failed);
+    let path = std::env::temp_dir().join(format!("voice-drain-{}", std::process::id()));
+    std::fs::write(&path, "fixture").unwrap();
+    let file = path.clone();
+    queue_erase(move || std::fs::remove_file(file).is_ok(), || {});
+    flush_edits();
+    assert!(erasure() == Erasure::Deleted && !path.try_exists().unwrap());
+}
+
+#[test]
+#[ignore = "synthetic contention probe"]
+fn voice_library_scale_contention() {
+    use aes_gcm::{Aes256Gcm, KeyInit, aead::OsRng};
+    let cipher = Aes256Gcm::new(&Aes256Gcm::generate_key(OsRng));
+    let path = std::env::temp_dir().join(format!("voice-scale-{}", std::process::id()));
+    crate::app_settings::publish_meeting_access(true, true);
+    let mut labs = crate::app_settings::LabsSettings::default();
+    labs.voice_recognition = true;
+    crate::labs::apply(&labs);
+    for operation in ["confirm", "rename", "last-move"] {
+        let mut book = scale_fixture();
+        let action = match operation {
+            "confirm" => Action::Confirm(Confirmation::new(&book.samples[19])),
+            "rename" => Action::Profile(Edit::Rename(1, "Edited".into())),
+            _ => {
+                book.samples.drain(1..20);
+                Action::Move(Confirmation::new(&book.samples[0]), MoveTo::New)
+            }
+        };
+        publish(Some(book));
+        let old = snapshot().unwrap();
+        let session = SESSION.load(Ordering::Acquire);
+        std::thread::scope(|scope| {
+            let (ready, start) = std::sync::mpsc::channel();
+            let (done, wait) = std::sync::mpsc::channel();
+            let (base, file, key) = (&old, &path, &cipher);
+            let index = scope.spawn(move || {
+                let _index = INDEXER.lock().unwrap();
+                let indexed = (**base).clone();
+                ready.send(()).unwrap();
+                for s in indexed.samples.iter().take(280) {
+                    std::hint::black_box(indexed.rank(&s.vector));
+                }
+                persist_with(base, indexed, session, false, |b| {
+                    let staged = crate::durable::stage_private(file, &store::seal(key, b)?)?;
+                    wait.recv().unwrap();
+                    Ok(staged)
+                })
+            });
+            start.recv().unwrap();
+            let click = Instant::now();
+            let visible = std::cell::Cell::new(Duration::ZERO);
+            let (show, shown) = std::sync::mpsc::channel();
+            apply_with(
+                &[(
+                    action,
+                    Box::new(move || show.send(click.elapsed()).unwrap()),
+                )],
+                |b| {
+                    visible.set(shown.recv().unwrap());
+                    crate::durable::write_private(&path, &store::seal(&cipher, b)?)?;
+                    Ok(())
+                },
+            );
+            let durable = click.elapsed();
+            done.send(()).unwrap();
+            assert!(!index.join().unwrap());
+            let restored = store::open(&cipher, &std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(restored.names, snapshot().unwrap().names);
+            assert!(!Arc::ptr_eq(&old, &snapshot().unwrap()));
+            eprintln!(
+                "voice-contention {operation} visible={:?} durable={durable:?}",
+                visible.get()
+            );
+        });
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn early_confirmation_is_visible_before_feedback_and_rolls_back_on_failure() {
+    let mut b = review_fixture();
+    b.samples[1].vector = vec![1., 0.];
+    b.samples[1].start = 3000;
+    b.samples[1].end = 4100;
+    let clip = Confirmation::new(&b.samples[0]);
+    publish(Some(b));
+    let (tx, rx) = std::sync::mpsc::channel();
+    apply_with(
+        &[(
+            Action::Confirm(clip),
+            Box::new(move || {
+                let view = snapshot().unwrap();
+                assert!(view.samples[0].confirmed);
+                assert_eq!(view.samples[1].voice, 2);
+                tx.send(()).unwrap();
+            }),
+        )],
+        |saved| {
+            rx.try_recv().unwrap();
+            assert_eq!(saved.samples[1].voice, 1);
+            Err(color_eyre::eyre::eyre!("synthetic failure"))
+        },
+    );
+    let final_view = snapshot().unwrap();
+    assert!(!final_view.samples[0].confirmed && save_failed());
+    assert_eq!(final_view.samples[1].voice, 2);
 }

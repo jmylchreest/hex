@@ -143,7 +143,7 @@ fn action(p: Paint, key: &str, label: &str, press: impl Fn(&mut Ui) + 'static) -
         .key(key.to_owned())
 }
 pub(super) fn on(ui: &Ui) -> bool {
-    crate::labs::Feature::VoiceRecognition.on(&ui.settings)
+    available(ui) && crate::labs::Feature::VoiceRecognition.on(&ui.settings)
 }
 fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
     let pending_only = ui.meetings.view == View::Voices && ui.meetings.voices.pending_only;
@@ -255,19 +255,49 @@ pub(super) fn header(ui: &Ui, p: Paint) -> Option<El> {
                 .build_push(p.k)
                 .key("voices")
         })
-    } else if library::exists() {
+    } else {
+        erase_control(ui, p)
+    }
+}
+pub(super) fn erase_control(ui: &Ui, p: Paint) -> Option<El> {
+    use library::Erasure;
+    let state = library::erasure();
+    if state == Erasure::Deleting {
+        return Some(
+            text(tr("Deleting voice library…"))
+                .key("deleting-voices")
+                .font(p.k.ty.small)
+                .color(p.k.c.text_accent),
+        );
+    }
+    if state == Erasure::Deleted && !library::exists() {
+        return Some(action(
+            p,
+            "deleted-voices",
+            tr("Voice library deleted"),
+            |_| library::dismiss_erasure(),
+        ));
+    }
+    if state == Erasure::Failed || library::exists() {
         let confirm = ui.meetings.voices.confirm;
         Some(action(
             p,
             "delete-voices",
             if confirm {
                 tr("Confirm deletion")
+            } else if state == Erasure::Failed {
+                tr("Deletion failed. Retry")
             } else {
                 tr("Delete voice library")
             },
             move |ui| {
                 if confirm {
-                    library::clear()
+                    let wake = ui.modes.waker.clone();
+                    library::clear(move || {
+                        if let Some(w) = wake {
+                            w()
+                        }
+                    })
                 }
                 ui.meetings.voices.confirm = !confirm;
             },

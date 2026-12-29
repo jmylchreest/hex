@@ -10,19 +10,34 @@ use zeroize::Zeroizing;
 fn path() -> Result<PathBuf> {
     Ok(crate::app_paths::support_dir()?.join("voices-v1.enc"))
 }
+fn present() -> Result<bool> {
+    Ok(path()?.try_exists()?)
+}
 pub fn exists() -> bool {
-    path().is_ok_and(|p| p.exists())
+    // Keep the erase control available even when metadata is inaccessible.
+    present().unwrap_or(true)
 }
 pub(super) fn erase() -> Result<()> {
-    let p = path()?;
-    if p.exists() {
-        std::fs::remove_file(p)?;
+    erase_at(&path()?)
+}
+fn erase_at(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Ok(()) => {
+            if let Some(parent) = p.parent() {
+                crate::durable::sync_directory(parent)?;
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
     }
-    Ok(())
 }
 fn key() -> Result<Aes256Gcm> {
+    // Concurrent edit and index preparation must agree on the first key.
+    static KEY: Mutex<()> = Mutex::new(());
+    let _guard = KEY.lock().unwrap();
     let entry = keyring::Entry::new("anomaly.hex.voices", "library-v1")?;
-    key_for(&entry, exists())
+    key_for(&entry, present()?)
 }
 
 fn key_for(entry: &keyring::Entry, existing: bool) -> Result<Aes256Gcm> {
@@ -37,7 +52,7 @@ fn key_for(entry: &keyring::Entry, existing: bool) -> Result<Aes256Gcm> {
     };
     Aes256Gcm::new_from_slice(&secret).map_err(|_| eyre!("Invalid voice key"))
 }
-fn seal(cipher: &Aes256Gcm, book: &Book) -> Result<Vec<u8>> {
+pub(super) fn seal(cipher: &Aes256Gcm, book: &Book) -> Result<Vec<u8>> {
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
     // Keep metadata, lossless vectors and PCM in one authenticated atomic write.
     let mut plain = Zeroizing::new(Vec::new());
@@ -68,7 +83,7 @@ fn seal(cipher: &Aes256Gcm, book: &Book) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
-fn open(cipher: &Aes256Gcm, bytes: &[u8]) -> Result<Book> {
+pub(super) fn open(cipher: &Aes256Gcm, bytes: &[u8]) -> Result<Book> {
     let (nonce, data) = bytes
         .split_at_checked(12)
         .ok_or_else(|| eyre!("Invalid voice library"))?;
@@ -118,16 +133,22 @@ fn open(cipher: &Aes256Gcm, bytes: &[u8]) -> Result<Book> {
     Ok(book)
 }
 pub(super) fn load() -> Result<Book> {
-    if !exists() {
+    if !present()? {
         return Ok(Book::default());
     }
     open(&key()?, &std::fs::read(path()?)?)
 }
 pub(super) fn save(book: &Book) -> Result<()> {
-    let bytes = seal(&key()?, book)?;
-    crate::durable::write_private(&path()?, &bytes)?;
+    prepare(book)?.commit()?;
     Ok(())
 }
+pub(super) fn prepare(book: &Book) -> Result<crate::durable::Staged> {
+    Ok(crate::durable::stage_private(
+        &path()?,
+        &seal(&key()?, book)?,
+    )?)
+}
+
 #[test]
 fn encrypted_round_trip_rejects_tampering() {
     let cipher = Aes256Gcm::new(&Aes256Gcm::generate_key(OsRng));
@@ -237,30 +258,90 @@ fn credential_failure_never_replaces_a_missing_or_locked_library_key() {
 #[test]
 fn indexing_requires_current_opt_in_before_touching_storage() {
     let mut settings = crate::app_settings::LabsSettings::default();
-    crate::labs::apply(&settings);
     let session = || profiles::SESSION.load(Ordering::Acquire);
-    let denied = |s| persist_with(review_fixture(), s, false, |_| panic!("opened storage"));
-    denied(session());
-    settings.voice_recognition = true;
+    let old = Arc::new(Book::default());
+    let denied = |s, mic| {
+        assert!(persist_with(&old, review_fixture(), s, mic, |_| panic!(
+            "opened storage"
+        )))
+    };
+    crate::app_settings::publish_meeting_access(true, false);
     crate::labs::apply(&settings);
-    let old = session();
-    let cipher = Aes256Gcm::new(&Aes256Gcm::generate_key(OsRng));
-    let mut data = Vec::new();
-    persist_with(review_fixture(), old, false, |b| {
-        data = seal(&cipher, b)?;
-        Ok(())
-    });
-    assert_eq!(open(&cipher, &data).unwrap().samples.len(), 2);
-    settings.voice_recognition = false;
+    denied(session(), false);
+    settings.voice_recognition = true;
     crate::labs::apply(&settings);
     flush_edits();
-    assert!(snapshot().is_none());
-    denied(old);
-    denied(session());
-    settings.voice_recognition = true;
-    crate::labs::apply(&settings);
-    denied(old);
+    denied(session(), true);
+    let cipher = Aes256Gcm::new(&Aes256Gcm::generate_key(OsRng));
+    let path = std::env::temp_dir().join(format!("index-{}", std::process::id()));
+    std::fs::write(&path, seal(&cipher, &old).unwrap()).unwrap();
+    for mode in 0..3 {
+        crate::app_settings::publish_meeting_access(true, true);
+        settings.voice_recognition = true;
+        crate::labs::apply(&settings);
+        flush_edits();
+        *BOOK.lock().unwrap() = Some(old.clone());
+        let before = session();
+        assert!(persist_with(
+            &old,
+            review_fixture(),
+            before,
+            mode == 2,
+            |b| {
+                let staged = crate::durable::stage_private(&path, &seal(&cipher, b)?)?;
+                match mode {
+                    0 => {
+                        settings.voice_recognition = false;
+                        crate::labs::apply(&settings);
+                    }
+                    1 => crate::app_settings::publish_meeting_access(false, true),
+                    _ => crate::app_settings::publish_meeting_access(true, false),
+                }
+                Ok(staged)
+            }
+        ));
+        flush_edits();
+        denied(session(), mode == 2);
+        assert!(
+            open(&cipher, &std::fs::read(&path).unwrap())
+                .unwrap()
+                .samples
+                .is_empty()
+        );
+        crate::app_settings::publish_meeting_access(true, true);
+        settings.voice_recognition = true;
+        crate::labs::apply(&settings);
+        denied(before, mode == 2);
+    }
+    *BOOK.lock().unwrap() = Some(old.clone());
+    assert!(persist_with(
+        &old,
+        review_fixture(),
+        session(),
+        false,
+        |b| Ok(crate::durable::stage_private(&path, &seal(&cipher, b)?)?)
+    ));
+    assert_eq!(
+        open(&cipher, &std::fs::read(&path).unwrap())
+            .unwrap()
+            .samples
+            .len(),
+        2
+    );
+    std::fs::remove_file(path).unwrap();
     crate::labs::apply(&Default::default());
+    flush_edits();
+    assert!(snapshot().is_none());
+}
+
+#[test]
+fn erase_distinguishes_missing_from_inaccessible() {
+    let path = std::env::temp_dir().join(format!("erase-{}", std::process::id()));
+    erase_at(&path).unwrap();
+    std::fs::write(&path, "test").unwrap();
+    assert!(erase_at(&path.join("child")).is_err());
+    erase_at(&path).unwrap();
+    assert!(!path.try_exists().unwrap());
 }
 
 #[test]

@@ -138,11 +138,16 @@ to erase the saved excerpts. Deleting a meeting does not forget a voice.
 
 **Forget voice** removes that voice's samples. Switch the Lab off and choose
 **Delete voice library** in Meetings to erase the encrypted library.
+You can also delete the library from the setup screen when Meetings is off.
+Wait for **Voice library deleted**. If deletion fails, choose **Deletion failed. Retry**
+and confirm again. Turning off Meetings or the Lab cancels pending indexing.
 Re-enabling the Lab after deletion can rediscover voices from retained audio.
 
 User-confirmed labels are transcript data. They are stored as names and time
 ranges in `confirmed-speakers.json` beside the transcript, without vectors,
-clips or voice IDs. They remain after disabling the Lab. Previously exported
+clips or voice IDs. Hex changes the speaker of a transcript entry only when one
+confirmed name covers the entire entry without gaps or conflicting names.
+The labels remain after disabling the Lab. Previously exported
 Markdown files are unchanged. Automatic nicknames are displayed while the
 desktop library is loaded. Separate CLI processes can read confirmed labels.
 

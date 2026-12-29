@@ -481,6 +481,14 @@ impl MeetingSettings {
     }
 }
 
+pub(crate) fn publish_meeting_access(enabled: bool, microphone: bool) {
+    crate::meeting::voices::publish_settings(|| {
+        let old = MEETINGS_ENABLED.swap(enabled, Ordering::AcqRel);
+        let mic = MEETING_VOICE_MICROPHONE.swap(microphone, Ordering::AcqRel);
+        old != enabled || mic != microphone
+    });
+}
+
 /// Whether meeting detection and recording may run: always in developer
 /// builds, otherwise only after the user opts in.
 pub fn meetings_enabled() -> bool {

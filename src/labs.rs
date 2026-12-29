@@ -383,9 +383,14 @@ fn store_all(settings: &LabsSettings) {
     *BACKUP_MICROPHONE_DEVICE
         .write()
         .unwrap_or_else(|error| error.into_inner()) = settings.backup_microphone_device.clone();
-    for (slot, word) in BANK.iter().zip(bank.0) {
-        slot.store(word, Ordering::Release);
-    }
+    let (word, mask) = SwitchBank::bit(Feature::VoiceRecognition);
+    crate::meeting::voices::publish_settings(|| {
+        let changed = (BANK[word].load(Ordering::Acquire) ^ bank.0[word]) & mask != 0;
+        for (slot, word) in BANK.iter().zip(bank.0) {
+            slot.store(word, Ordering::Release);
+        }
+        changed
+    });
 }
 
 /// Whether the main window draws dark: the OS's appearance, unless Labs ›

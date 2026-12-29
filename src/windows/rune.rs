@@ -362,6 +362,7 @@ pub fn open(event_path: PathBuf, shutdown: &'static AtomicBool, start_hidden: bo
     }
     drop(requests);
     let _ = runtime.join();
+    crate::meeting::voices::flush_edits();
     drop(local_api);
     drop(tray);
     if let Err(error) = &result {

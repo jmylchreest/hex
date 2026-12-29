@@ -591,7 +591,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             vec![super::platform_settings::meetings_toggle(ui, p)],
         ));
         return (
-            Vec::new(),
+            voices::erase_control(ui, p).into_iter().collect(),
             super::settings_body(p, "meetings-locked-scroll", content),
         );
     }
