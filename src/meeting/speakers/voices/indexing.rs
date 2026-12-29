@@ -21,7 +21,7 @@ impl Retries {
         );
     }
 }
-fn current(session: u64) -> bool {
+pub(super) fn current(session: u64) -> bool {
     profiles::SESSION.load(Ordering::Acquire) == session
         && !profiles::closing()
         && crate::labs::voice_recognition()
@@ -296,7 +296,7 @@ fn index_track(
         });
     }
     if enabled(microphone) && current(session) {
-        persist(book);
+        persist(book, session, microphone);
     }
 }
 

@@ -240,3 +240,18 @@ build answers the same way for a screen reader.
 strobe bench perf/interaction.bench.ts --base origin/dev --head .
 strobe bench perf/interaction.bench.ts --filter "history-*" --check   # untimed smoke run
 ```
+
+## Meeting voice library
+
+Run the synthetic benchmark with cargo-nextest installed.
+
+```sh
+scripts/check voice_library_scale --run-ignored only --success-output immediate
+```
+
+The fixture contains 300 voices, 500 meetings and 6,000 synthetic fingerprints
+with 192 dimensions each. It compares a linear search with the indexed results
+for every meeting, measures quality assessment and one confirmation, and
+times encoding, encryption and decoding in memory. It omits clips, disk I/O,
+credential access and CAM++ inference. Compare timings using the same build
+profile and machine. The test reports timings without a fixed threshold.

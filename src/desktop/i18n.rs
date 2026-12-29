@@ -797,6 +797,7 @@ mod tests {
         include_str!("../rune_ui/meetings/voices/quality.rs"),
         include_str!("../rune_ui/meetings/voices/speakers.rs"),
         include_str!("../rune_ui/meetings/voices/manage.rs"),
+        include_str!("../rune_ui/meetings/voices/directory.rs"),
         include_str!("../rune_ui/meetings/voices/clips.rs"),
         include_str!("../rune_ui/meetings/voices/field.rs"),
         include_str!("../rune_ui/explainer.rs"),

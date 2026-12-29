@@ -44,6 +44,8 @@ pub struct Sample {
     #[serde(default)]
     review_only: bool,
     pub suggestion: Option<String>,
+    // Only the authenticated storage codec writes fingerprint values.
+    #[serde(default, skip_serializing)]
     vector: Vec<f32>,
     // The encrypted payload stores PCM separately. Older JSON contains arrays.
     #[serde(default, skip_serializing)]
@@ -96,6 +98,10 @@ pub struct Book {
     pub names: BTreeMap<u64, String>,
     #[serde(skip)]
     pub quality: BTreeMap<u64, Quality>,
+    #[serde(skip)]
+    pub by_voice: BTreeMap<u64, Vec<usize>>,
+    #[serde(skip)]
+    by_meeting: BTreeMap<String, BTreeSet<u64>>,
     #[serde(default)]
     automatic: BTreeMap<u64, u16>,
     #[serde(default)]
@@ -126,7 +132,16 @@ pub enum Edit {
 }
 impl Book {
     pub fn contains_meeting(&self, id: &str) -> bool {
-        self.samples.iter().any(|s| s.meeting == id)
+        self.by_meeting.contains_key(id)
+    }
+    pub fn matches_name(&self, meeting: &str, query: &str) -> bool {
+        self.by_meeting.get(meeting).is_some_and(|ids| {
+            ids.iter().any(|id| {
+                self.names
+                    .get(id)
+                    .is_some_and(|name| name.to_lowercase().contains(query))
+            })
+        })
     }
     fn processed(&self, id: &str, microphone: bool) -> bool {
         if microphone {
@@ -186,40 +201,57 @@ impl Book {
     // Revisit provisional assignments against independent human feedback.
     // A correction never moves a confirmed sample, even for identical vectors.
     fn reconsider(&mut self) {
-        let anchors: Vec<_> = self
-            .samples
-            .iter()
-            .filter(|s| s.confirmed)
-            .map(|s| (s.voice, zeroize::Zeroizing::new(s.vector.clone())))
-            .collect();
-        if anchors.is_empty() {
+        use tract_onnx::prelude::tract_ndarray::ArrayView2;
+        use zeroize::Zeroizing;
+        let Some(width) = self.samples.first().map(|s| s.vector.len()) else {
+            return;
+        };
+        if width == 0 || self.samples.iter().any(|s| s.vector.len() != width) {
             return;
         }
-        for sample in self.samples.iter_mut().filter(|s| !s.confirmed) {
-            let mut best = (0u64, 0f32);
-            let mut scores = BTreeMap::<u64, f32>::new();
-            for (id, v) in &anchors {
-                let score = sample
-                    .vector
-                    .iter()
-                    .zip(v.iter())
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>();
-                scores
-                    .entry(*id)
-                    .and_modify(|x| *x = x.max(score))
-                    .or_insert(score);
-                if score > best.1 {
-                    best = (*id, score);
-                }
+        let mut ids = Vec::new();
+        let mut vectors = Zeroizing::new(Vec::new());
+        let mut pending = Vec::new();
+        for (i, s) in self.samples.iter().enumerate() {
+            if s.confirmed {
+                ids.push(s.voice);
+                vectors.extend_from_slice(&s.vector);
+            } else {
+                pending.push(i);
             }
-            scores.remove(&best.0);
-            let runner = scores.values().copied().fold(0f32, f32::max);
-            if best.1 >= 0.86 && best.1 - runner >= 0.12 {
-                sample.voice = best.0;
-                sample.candidate = None;
-            } else if best.0 != sample.voice && best.1 >= 0.62 {
-                sample.candidate = Some(best.0);
+        }
+        if ids.is_empty() {
+            return;
+        }
+        // Limit temporary scores to 32 rows, even for a very large library.
+        let anchors = ArrayView2::from_shape((ids.len(), width), vectors.as_slice()).unwrap();
+        for indices in pending.chunks(32) {
+            let mut batch = Zeroizing::new(Vec::with_capacity(indices.len() * width));
+            for &i in indices {
+                batch.extend_from_slice(&self.samples[i].vector);
+            }
+            let rows = ArrayView2::from_shape((indices.len(), width), batch.as_slice()).unwrap();
+            let scores = rows.dot(&anchors.t());
+            for (&index, row) in indices.iter().zip(scores.rows()) {
+                let sample = &mut self.samples[index];
+                let mut best = (0u64, 0f32);
+                let mut runner = 0f32;
+                for (&id, &score) in ids.iter().zip(row) {
+                    if score > best.1 {
+                        if id != best.0 {
+                            runner = best.1;
+                        }
+                        best = (id, score);
+                    } else if id != best.0 {
+                        runner = runner.max(score);
+                    }
+                }
+                if best.1 >= 0.86 && best.1 - runner >= 0.12 {
+                    sample.voice = best.0;
+                    sample.candidate = None;
+                } else if best.0 != sample.voice && best.1 >= 0.62 {
+                    sample.candidate = Some(best.0);
+                }
             }
         }
     }
@@ -381,14 +413,23 @@ fn publish(mut book: Option<Book>) {
     ERROR.store(false, Ordering::Relaxed);
     REV.fetch_add(1, Ordering::Release);
 }
-fn persist(mut book: Book) {
+fn persist(book: Book, session: u64, microphone: bool) {
+    persist_with(book, session, microphone, store::save);
+}
+
+fn persist_with(
+    mut book: Book,
+    session: u64,
+    microphone: bool,
+    save: impl FnOnce(&Book) -> color_eyre::eyre::Result<()>,
+) {
     book.allocate_colours();
-    if !crate::labs::voice_recognition() || profiles::closing() {
+    if !indexing::current(session) || !enabled(microphone) {
         return;
     }
-    if store::save(&book).is_err() {
+    if save(&book).is_err() {
         ERROR.store(true, Ordering::Relaxed);
-    } else if crate::labs::voice_recognition() {
+    } else if indexing::current(session) {
         publish(Some(book));
     }
 }
@@ -641,4 +682,74 @@ mod tests {
         b.edit(Edit::Forget(1));
         assert_eq!(b.samples.len(), 1);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn directory_fixture() -> Book {
+    let mut book = scale_fixture();
+    book.clips = true;
+    for (i, s) in book.samples.iter_mut().enumerate() {
+        if (15..18).contains(&(i % 20)) && s.voice != 6 {
+            s.clip = vec![0; 16];
+        }
+    }
+    book
+}
+
+#[cfg(test)]
+pub(crate) fn scale_fixture() -> Book {
+    let mut b = Book::default();
+    let template = review_fixture().samples.remove(0);
+    for person in 0..300 {
+        let voice = b.create();
+        for n in 0..20 {
+            let mut s = template.clone();
+            s.voice = voice;
+            s.meeting = format!("meeting-{}", (person * 20 + n) % 500);
+            s.start = 1000 + person as u64 * 3000;
+            s.end = s.start + 2100;
+            s.confirmed = n < 15 || person % 5 == 4;
+            s.clip.clear();
+            s.vector = (0..192)
+                .map(|i| (((person * 13 + n + i * 17) % 97) as f32 - 48.) / 390.)
+                .collect();
+            b.samples.push(s);
+        }
+    }
+    b.names.insert(1, "Sam Rivera".into());
+    b.names.insert(
+        2,
+        "Alexandra Montgomery-Wilson of the Northern Office".into(),
+    );
+    b.names.insert(300, "Kai Rivera".into());
+    b
+}
+
+#[test]
+fn feedback_compares_distinct_voices_across_batches() {
+    let mut book = review_fixture();
+    book.samples[0].confirmed = true;
+    book.samples[1].confirmed = true;
+    book.samples.push(book.samples[0].clone());
+    for i in 0..65 {
+        let mut pending = book.samples[1].clone();
+        pending.confirmed = false;
+        pending.vector = if i % 2 == 0 {
+            vec![1., 0.]
+        } else {
+            vec![0.87, 0.80]
+        };
+        book.samples.push(pending);
+    }
+    book.reconsider();
+    for (i, s) in book.samples.iter().skip(3).enumerate() {
+        assert_eq!(s.voice, if i % 2 == 0 { 1 } else { 2 });
+        assert_eq!(s.candidate, if i % 2 == 0 { None } else { Some(1) });
+    }
+    book.assess();
+    assert!(book.matches_name("example", "violet"));
+    book.edit(Edit::Rename(1, "Rivera".into()));
+    assert!(book.matches_name("example", "rivera"));
+    assert!(!book.matches_name("example", "violet"));
+    assert!(!book.matches_name("other", "rivera"));
 }

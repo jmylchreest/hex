@@ -4869,3 +4869,58 @@ fn voice_microphone_requires_lab_and_is_opt_in() {
     refresh(&mut rt);
     assert!(rt.find("meeting-voice-microphone").is_none());
 }
+
+#[test]
+fn voice_directory_goldens() {
+    use crate::meeting::voices;
+    let mut book = voices::directory_fixture();
+    for (i, s) in book.samples.iter_mut().take(20).enumerate() {
+        s.meeting = "preview-notes".into();
+        s.start = 1000 + i as u64 * 2000;
+        s.end = s.start + 1900;
+    }
+    voices::show_fixture(Some(book));
+    for (dark, size, scene) in [
+        (true, PANE_SIZE, "voices-directory"),
+        (false, (820., 680.), "voices-targets"),
+    ] {
+        let mut rt = runtime(if dark { "meetings" } else { "meetings-empty" }, dark, size);
+        rt.state.settings.labs.voice_recognition = true;
+        refresh(&mut rt);
+        tap(&mut rt, "meetings-view/segment1");
+        assert!(rt.find("voice-1").is_some());
+        assert!(rt.find("voice-25").is_none());
+        tap(&mut rt, "directory-pages/next-page");
+        assert!(rt.find("voice-25").is_some());
+        tap(&mut rt, "directory-pages/prev-page");
+        tap(&mut rt, "filter-voices");
+        assert!(rt.find("voice-5").is_none());
+        tap(&mut rt, "filter-voices");
+        rt.state.meetings.voices.search = TextEdit::new("kai rivera");
+        refresh(&mut rt);
+        assert!(rt.find("voice-300").is_some());
+        assert!(rt.find("voice-1").is_none());
+        rt.state.meetings.voices.search = TextEdit::default();
+        refresh(&mut rt);
+        tap(&mut rt, "voice-1");
+        if !dark {
+            assert!(element(&rt, "pane-title").rect[2] > 60.);
+            tap(&mut rt, "manage-voice");
+            assert!(rt.find("merge-2").is_some());
+            assert!(rt.find("merge-300").is_none());
+            tap(&mut rt, "target-pages/next-page");
+            assert!(rt.find("merge-8").is_some());
+            rt.state.meetings.voices.target_search = TextEdit::new("rivera");
+            refresh(&mut rt);
+            assert!(rt.find("merge-300").is_some());
+            assert!(rt.find("merge-2").is_none());
+            rt.state.meetings.voices.target_search = TextEdit::default();
+            refresh(&mut rt);
+            if rt.find("target-pages/prev-page").is_some() {
+                tap(&mut rt, "target-pages/prev-page");
+            }
+        }
+        check_render(scene, dark, render_runtime(rt, size));
+    }
+    voices::show_fixture(None);
+}

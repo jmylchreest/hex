@@ -159,41 +159,34 @@ pub(super) fn targets(
     id: u64,
     book: &library::Book,
     colours: &std::collections::BTreeMap<u64, rune::Color>,
+    sample: Option<(usize, u64)>,
 ) -> El {
-    let mut rows = crate::rune_ui::controls::card_surface(p, "merge-list")
+    let rows = crate::rune_ui::controls::card_surface(p, "merge-list")
         .px(12.)
         .py(8.)
         .gap(8.);
-    let mut previews = std::collections::BTreeMap::new();
-    for (i, s) in book
-        .samples
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.voice != id)
-    {
-        let available = s.saved()
-            || ui
-                .meetings
-                .meeting(&s.meeting)
-                .is_some_and(|m| m.has_saved_audio);
-        let rank = (
-            available,
-            s.confirmed,
-            s.saved(),
-            s.end.saturating_sub(s.start),
-        );
-        previews
-            .entry(s.voice)
-            .and_modify(|(best, index)| {
-                if rank > *best {
-                    *best = rank;
-                    *index = i;
-                }
+    let (mut rows, ids) = directory::targets(ui, p, book, id, sample.map(|x| x.0), rows);
+    for other in ids {
+        let name = &book.names[&other];
+        let Some(index) = book.by_voice[&other]
+            .iter()
+            .copied()
+            .filter(|i| Some(*i) != sample.map(|x| x.0))
+            .max_by_key(|&i| {
+                let s = &book.samples[i];
+                let available = s.saved()
+                    || ui
+                        .meetings
+                        .meeting(&s.meeting)
+                        .is_some_and(|m| m.has_saved_audio);
+                (
+                    available,
+                    s.confirmed,
+                    s.saved(),
+                    s.end.saturating_sub(s.start),
+                )
             })
-            .or_insert((rank, i));
-    }
-    for (&other, name) in &book.names {
-        let Some(&(_, index)) = previews.get(&other) else {
+        else {
             continue;
         };
         let target = text(name.clone())
@@ -204,21 +197,33 @@ pub(super) fn targets(
             .min_w(0.)
             .grow(1.)
             .shrink();
-        rows = rows.child(
-            row()
-                .key(format!("target-{other}"))
-                .center_y()
-                .gap(8.)
-                .child(play(ui, p, index))
-                .child(target)
-                .child(
-                    action(p, &format!("merge-{other}"), tr("Merge"), move |ui| {
-                        save(ui, Edit::Merge(id, other));
-                        choose(ui, other, None)
-                    })
-                    .label(tr_fill("Merge this voice into {}", name)),
-                ),
-        );
+        let mut r = row()
+            .key(format!("target-{other}"))
+            .center_y()
+            .gap(8.)
+            .child(play(ui, p, index))
+            .child(target);
+        if let Some((i, rev)) = sample {
+            if other != id {
+                r = r.child(action(p, "assign", tr("Move here"), move |ui| {
+                    move_sample(ui, i, rev, MoveTo::Existing(other))
+                }));
+                if book.samples[i].candidate == Some(other) {
+                    r = r.child(text(tr("Suggested")).key("hint").wrap());
+                }
+            }
+        } else {
+            r = r.child(
+                action(p, &format!("merge-{other}"), tr("Merge"), move |ui| {
+                    save(ui, Edit::Merge(id, other));
+                    ui.meetings.voices.search = TextEdit::default();
+                    ui.meetings.voices.pending_only = false;
+                    choose(ui, other, None)
+                })
+                .label(tr_fill("Merge this voice into {}", name)),
+            );
+        }
+        rows = rows.child(r);
     }
     rows
 }

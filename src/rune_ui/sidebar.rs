@@ -257,6 +257,7 @@ pub(super) fn pane_header(
     back: Option<El>,
     switch: Option<El>,
     actions: Vec<El>,
+    wrap_below: f32,
 ) -> El {
     // Labs › New settings window: the title and its controls stay where they
     // are, and the gap under them tightens, so the first group starts closer.
@@ -298,7 +299,7 @@ pub(super) fn pane_header(
     } else {
         f32::INFINITY
     };
-    if panel_w < 540.0 && switch.is_some() && !actions.is_empty() {
+    if panel_w < wrap_below && switch.is_some() && !actions.is_empty() {
         let header_gap: f32 = tune!(p, header_gap, 16.0);
         let leading = row()
             .key("header-leading")
@@ -376,7 +377,16 @@ pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
             _ => None,
         }
     };
-    pane_header(p, title, back, switch, actions)
+    // The third Meetings tab needs room alongside both Import and Start.
+    let wrap_below = if !ui.labs_open
+        && ui.pane == Pane::Meetings
+        && crate::labs::Feature::VoiceRecognition.on(&ui.settings)
+    {
+        660.0
+    } else {
+        540.0
+    };
+    pane_header(p, title, back, switch, actions, wrap_below)
 }
 
 /// The hairline under the pane header, full bleed across the panel, so

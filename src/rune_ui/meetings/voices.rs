@@ -1,6 +1,7 @@
 //! Review persistent identities without modifying the original transcript.
 use super::*;
 mod clips;
+mod directory;
 mod field;
 mod manage;
 mod quality;
@@ -8,9 +9,12 @@ pub(super) mod speakers;
 use crate::meeting::voices::{self as library, Edit, MoveTo};
 
 #[derive(Default)]
-pub(super) struct Review {
+pub(in crate::rune_ui) struct Review {
     voice: Option<u64>,
-    search: TextEdit,
+    pub(in crate::rune_ui) search: TextEdit,
+    pub(in crate::rune_ui) target_search: TextEdit,
+    target_page: Option<(String, usize)>,
+    pending_only: bool,
     manage: bool,
     draft: TextEdit,
     hue: Option<u16>,
@@ -31,7 +35,30 @@ pub(super) struct Review {
     reduced: std::cell::Cell<bool>,
 }
 impl Review {
+    fn animate(
+        &mut self,
+        playing: Option<usize>,
+        visible: bool,
+        now: Instant,
+        tx: &mut Tx,
+    ) -> bool {
+        if playing.is_some() && !self.reduced.get() && visible {
+            if self.playing != playing {
+                self.field = None;
+            }
+            let field = self
+                .field
+                .get_or_insert_with(|| Box::new(field::Field::new(now)));
+            field.tick(now, tx, library::preview_level())
+        } else {
+            self.field = None;
+            false
+        }
+    }
+
     fn reset_editor(&mut self) {
+        self.target_search = TextEdit::default();
+        self.target_page = None;
         self.manage = false;
         self.draft = TextEdit::default();
         self.hue = None;
@@ -65,18 +92,7 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
     let failed = library::failed();
     let activity = library::progress();
     let playing = library::playing();
-    let animate = if playing.is_some() && !state.reduced.get() && ui.meetings.view == View::Voices {
-        if state.playing != playing {
-            state.field = None;
-        }
-        let field = state
-            .field
-            .get_or_insert_with(|| Box::new(field::Field::new(now)));
-        field.tick(now, tx, library::preview_level())
-    } else {
-        state.field = None;
-        false
-    };
+    let animate = state.animate(playing, ui.meetings.view == View::Voices, now, tx);
     let saving = (
         library::saving(),
         library::save_failed(),
@@ -89,6 +105,7 @@ pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
             state.reset_editor();
             state.search = TextEdit::default();
             state.voice = Some(id);
+            state.pending_only = false;
             state.offset = 0;
             state.history_offset = 0;
             state.history = true;
@@ -129,6 +146,7 @@ pub(super) fn on(ui: &Ui) -> bool {
     crate::labs::Feature::VoiceRecognition.on(&ui.settings)
 }
 fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
+    let pending_only = ui.meetings.view == View::Voices && ui.meetings.voices.pending_only;
     let search = if ui.meetings.view == View::Voices {
         std::mem::take(&mut ui.meetings.voices.search)
     } else {
@@ -137,6 +155,8 @@ fn choose(ui: &mut Ui, id: u64, sample: Option<usize>) {
     ui.meetings.view = View::Voices;
     ui.meetings.voices = Review {
         voice: Some(id),
+        pending_only,
+        reduced: ui.meetings.voices.reduced.clone(),
         search,
         selected: sample,
         rev: library::revision(),
@@ -177,10 +197,10 @@ fn status(ui: &Ui, p: Paint, book: &library::Book, queued: usize) -> El {
         Progress::Idle => tr_fill(
             "Up to date · {} to review",
             &book
-                .samples
-                .iter()
-                .filter(|s| !s.confirmed)
-                .count()
+                .quality
+                .values()
+                .map(|q| q.pending)
+                .sum::<usize>()
                 .saturating_sub(queued)
                 .to_string(),
         ),
@@ -356,20 +376,21 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         colours.insert(id, speakers::colour(p, h));
     }
     let query = state.search.text.trim().to_lowercase();
-    let mut grouped = std::collections::BTreeMap::<u64, Vec<usize>>::new();
-    for (i, s) in book.samples.iter().enumerate() {
-        grouped.entry(s.voice).or_default().push(i);
-    }
+    let grouped = &book.by_voice;
     let visible: Vec<_> = book
         .names
         .iter()
-        .filter(|(_, name)| name.to_lowercase().contains(&query))
+        .filter(|(id, name)| {
+            (!state.pending_only || book.quality.get(id).is_some_and(|q| q.pending > 0))
+                && (query.is_empty() || name.to_lowercase().contains(&query))
+        })
         .collect();
     let chosen = state
         .voice
         .filter(|id| visible.iter().any(|(v, _)| *v == id))
         .or_else(|| visible.first().map(|(v, _)| **v));
-    for (position, &(&id, name)) in visible.iter().enumerate() {
+    let (rail, start) = directory::rail(ui, p, &book, &visible, chosen, queued.len());
+    for (position, &(&id, name)) in visible.iter().enumerate().skip(start).take(directory::PAGE) {
         let Some(indices) = grouped.get(&id) else {
             continue;
         };
@@ -398,13 +419,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             .position_in_set(position + 1, visible.len()),
         );
     }
-    let column = ld::list_column_with_rail(
-        p,
-        search,
-        Some(status(ui, p, &book, queued.len())),
-        "voice-list-scroll",
-        list,
-    );
+    let column = ld::list_column_with_rail(p, search, Some(rail), "voice-list-scroll", list);
     let render = |detail| (actions, ld::body(p, "voice-library", column, detail));
     if library::failed() {
         return render(ld::empty_state(
@@ -416,7 +431,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         ));
     }
     let Some(id) = chosen else {
-        let (title, help) = if !query.is_empty() {
+        let (title, help) = if !query.is_empty() || state.pending_only {
             (tr("No matching voices"), None)
         } else if library::busy() {
             (tr("Analysing recordings…"), None)
@@ -519,13 +534,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         );
     }
     let line = |key: &str| row().key(key.to_owned()).gap(8.).flex_wrap().center_y();
-    let label = |s: String| {
-        text(s)
-            .key("label")
-            .font(p.k.ty.body)
-            .color(p.text())
-            .wrap()
-    };
     if let Some(i) = selected {
         let s = &book.samples[i];
         if let Some(meeting) = ui.meetings.meeting(&s.meeting) {
@@ -562,26 +570,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             "assign",
             tr("Compare and move this sample"),
         ));
-        for (&other, n) in &book.names {
-            let example = book
-                .samples
-                .iter()
-                .enumerate()
-                .find(|(j, x)| *j != i && x.voice == other);
-            let Some((j, _)) = example else { continue };
-            let mut r = line(&format!("compare-{other}"))
-                .child(play(ui, p, j))
-                .child(label(n.clone()).color(colours[&other]));
-            if other != id {
-                r = r.child(action(p, "assign", tr("Move here"), move |ui| {
-                    move_sample(ui, i, rev, MoveTo::Existing(other))
-                }));
-                if s.candidate == Some(other) {
-                    r = r.child(text(tr("Suggested")).key("hint"));
-                }
-            }
-            body = body.child(r);
-        }
+        body = body.child(manage::targets(ui, p, id, &book, &colours, Some((i, rev))));
     } else {
         if !state.manage || state.voice != Some(id) {
             body = body.child(quality::card(ui, p, &book, id, colours[&id]));
@@ -609,7 +598,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 if book.clips && book.samples.iter().any(|s| s.voice == id && s.saved()) {
                     body=body.child(text(tr("Merging keeps up to three clips. Unmerging cannot recover discarded clips.")).key("merge-warning").font(p.k.ty.small).color(p.muted()).wrap());
                 }
-                body = body.child(manage::targets(ui, p, id, &book, &colours));
+                body = body.child(manage::targets(ui, p, id, &book, &colours, None));
             }
         }
         let (mut history, mut review): (Vec<_>, Vec<_>) = grouped[&id]
@@ -753,4 +742,16 @@ fn a_draft_and_confirmation_belong_to_only_one_voice() {
     assert!(
         !state.editing(1) && !state.confirm && state.hue.is_none() && state.draft.text.is_empty()
     );
+}
+
+#[test]
+fn reduced_motion_drops_the_playback_field() {
+    let mut review = Review::default();
+    let now = Instant::now();
+    let mut tx = Tx::default();
+    review.animate(Some(1), true, now, &mut tx);
+    assert!(review.field.is_some());
+    review.reduced.set(true);
+    assert!(!review.animate(Some(1), true, now, &mut tx));
+    assert!(review.field.is_none());
 }

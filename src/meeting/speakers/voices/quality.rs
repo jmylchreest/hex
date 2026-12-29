@@ -9,6 +9,7 @@ pub struct Quality {
     pub pending_ms: u64,
     pub saved_ms: u64,
     pub samples: usize,
+    pub pending: usize,
     pub meetings: usize,
     pub consistency: Option<f32>,
     pub nearest: Option<(u64, f32)>,
@@ -53,6 +54,7 @@ fn summary(book: &Book, indices: &[usize]) -> (Quality, Zeroizing<Vec<f32>>) {
     q.pending_ms = duration(all()).saturating_sub(q.confirmed_ms);
     q.saved_ms = duration(all().filter(|s| s.saved()));
     q.samples = confirmed().count();
+    q.pending = indices.len() - q.samples;
     q.meetings = confirmed()
         .map(|s| &s.meeting)
         .collect::<BTreeSet<_>>()
@@ -139,27 +141,43 @@ impl Quality {
 
 impl Book {
     pub(super) fn assess(&mut self) {
-        let mut groups = BTreeMap::<u64, Vec<usize>>::new();
+        self.by_voice.clear();
+        self.by_meeting.clear();
         for (i, s) in self.samples.iter().enumerate() {
-            groups.entry(s.voice).or_default().push(i);
+            self.by_meeting
+                .entry(s.meeting.clone())
+                .or_default()
+                .insert(s.voice);
+            self.by_voice.entry(s.voice).or_default().push(i);
         }
-        let mut centres = BTreeMap::new();
+        let mut centres = Vec::new();
         self.quality.clear();
-        for (id, indices) in groups {
-            let (q, centre) = summary(self, &indices);
+        for (&id, indices) in &self.by_voice {
+            let (q, centre) = summary(self, indices);
             self.quality.insert(id, q);
             if !centre.is_empty() {
-                centres.insert(id, centre);
+                centres.push((id, centre, None::<(u64, f32)>));
             }
         }
-        for (&id, q) in &mut self.quality {
-            if let Some(mine) = centres.get(&id) {
-                q.nearest = centres
-                    .iter()
-                    .filter(|(other, _)| **other != id)
-                    .map(|(&other, v)| (other, dot(mine, v)))
-                    .max_by(|a, b| a.1.total_cmp(&b.1));
+        // Similarity is symmetric. Evaluate each pair once and preserve
+        // the highest-ID tie break used by max_by on the ordered map.
+        for i in 0..centres.len() {
+            let (left, rest) = centres.split_at_mut(i);
+            let (id, mine, nearest) = &mut rest[0];
+            for (other, v, theirs) in left {
+                let score = dot(mine, v);
+                if nearest.is_none_or(|(_, best)| score.total_cmp(&best).is_ge()) {
+                    *nearest = Some((*other, score));
+                }
+                if theirs.is_none_or(|(_, best)| score.total_cmp(&best).is_ge()) {
+                    *theirs = Some((*id, score));
+                }
             }
+        }
+        for (id, _, nearest) in centres {
+            self.quality.get_mut(&id).unwrap().nearest = nearest;
+        }
+        for q in self.quality.values_mut() {
             q.rate();
         }
     }

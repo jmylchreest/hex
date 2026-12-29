@@ -37,6 +37,17 @@ Previously collected samples remain until forgotten or the library is deleted.
 
 ## Review a voice
 
+**Search voices** finds names and nicknames across the whole library. With
+more than 24 voices, use **Previous** and **Next** to browse pages, or choose
+**Needs review** to limit the list to people with unconfirmed samples.
+The filter counts people. The status above it counts samples. Choose **All**
+to clear the filter.
+
+**Merge** and **Reassign** have a separate search field for larger lists.
+You can search without leaving the current voice. Each page shows up to six
+choices. When reassigning a sample, Hex puts a suggested match first if one
+is available.
+
 1. Open **Meetings → Voices**. Select a nickname to see its meeting samples.
 2. In **Manage**, enter a name of up to 64 characters. Press Enter, click the
    pencil or select **Done** to save. Renaming affects the whole voice.
@@ -115,9 +126,9 @@ credential store. On Linux this requires an unlocked Secret Service. There
 is no plaintext biometric fallback. If the key is lost, the library cannot
 be restored from its file alone.
 
-Hex reads existing libraries and stores clips as lossless 16-bit PCM inside
-the encrypted file on the next save. Older builds cannot read the compact
-format. A save still rewrites the whole file. Confirmations, moves,
+Hex reads both previous experimental library formats. The next save writes
+fingerprints as lossless 32-bit floats and clips as 16-bit PCM inside the
+encrypted file. Older builds cannot read the upgraded library. A save still rewrites the whole file. Confirmations, moves,
 deletions, renames and colour changes can share a write when queued together.
 
 **Meetings → Settings → Keep voice clips** is off by default. Playback uses the recording while available.

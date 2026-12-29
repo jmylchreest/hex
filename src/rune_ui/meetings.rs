@@ -217,14 +217,7 @@ impl Meeting {
             return true;
         }
         if crate::labs::voice_recognition()
-            && crate::meeting::voices::snapshot().is_some_and(|b| {
-                b.samples.iter().any(|s| {
-                    s.meeting == self.id
-                        && b.names
-                            .get(&s.voice)
-                            .is_some_and(|name| name.to_lowercase().contains(query))
-                })
-            })
+            && crate::meeting::voices::snapshot().is_some_and(|b| b.matches_name(&self.id, query))
         {
             return true;
         }
@@ -301,7 +294,7 @@ pub(super) struct RuntimeError {
 
 #[derive(Default)]
 pub(super) struct MeetingsPane {
-    voices: voices::Review,
+    pub(super) voices: voices::Review,
     pub(super) view: View,
     /// Newest first, as the store lists them.
     pub(super) meetings: Vec<Meeting>,
